@@ -33,7 +33,10 @@ _Atomic volatile u64 start_time;
 
 pthread_mutex_t helper_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t helper_cond = PTHREAD_COND_INITIALIZER;
-int do_helper_search = FALSE;
+// Incremented on every resume; helpers wait for a generation they have not
+// processed yet, so a resume sent while a helper was still searching is
+// acted on instead of lost
+static u64 helper_resume_gen = 0; // Guarded by helper_lock
 
 /*
 * Starts the search threads
@@ -113,8 +116,8 @@ static inline void resume_helpers(i32 depth, i32 eval){
     pthread_mutex_lock(&helper_lock);
     helpers_search_depth = depth;
     helper_eval = eval;
-    do_helper_search = TRUE;
-    pthread_cond_broadcast(&helper_cond);  // Change this line
+    helper_resume_gen++;
+    pthread_cond_broadcast(&helper_cond);
     pthread_mutex_unlock(&helper_lock);
 }
 
@@ -124,11 +127,13 @@ static inline void stop_helpers(){
     resume_helpers(0, MAX_DEPTH+1);
 }
 
-static inline void helper_wait(){ // TODO: abstract away in threads.h or something for windows
+// Blocks until a resume newer than last_gen arrives, returns its generation
+static inline u64 helper_wait(u64 last_gen){
     pthread_mutex_lock(&helper_lock);
-    do_helper_search = FALSE;
-    while (!do_helper_search) pthread_cond_wait(&helper_cond, &helper_lock); // Block until the helpers are released
+    while (helper_resume_gen == last_gen) pthread_cond_wait(&helper_cond, &helper_lock);
+    u64 gen = helper_resume_gen;
     pthread_mutex_unlock(&helper_lock);
+    return gen;
 }
 
 /*
@@ -181,12 +186,17 @@ i32 helper_loop(ThreadData *td){
     printf("info string entered helper thread, number is %d\n", td->thread_num);
     #endif
     helpers_run = TRUE;
-    helper_wait();
-    u32 helper_depth = helpers_search_depth + (td->thread_num % 3);
-    while(helpers_run && helper_depth <= search_depth){
-        //printf("Helper thread searching at depth %d\n", helpers_search_depth + (thread_num % 3));
+    pthread_mutex_lock(&helper_lock);
+    u64 gen = helper_resume_gen;
+    pthread_mutex_unlock(&helper_lock);
+    gen = helper_wait(gen);
+    while(helpers_run){
+        // Recompute every round, the old code latched the first depth and
+        // re-searched it forever
+        u32 helper_depth = helpers_search_depth + (td->thread_num % 3);
+        if(helper_depth > search_depth) break;
         helper_search_tree(td, helper_depth, helper_eval);
-        helper_wait();
+        gen = helper_wait(gen);
     }
     return 0;
 }
