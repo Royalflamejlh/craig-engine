@@ -360,10 +360,10 @@ void eval_kings(Position * pos, EvalData* eval_data, Turn turn){
 
     // Penalty for when there are no pawns on a file near the king
     for(i32 i = MAX(0, file-1); i <= MIN(7, file+1); i++){
-        if(fileMask[file] & (pos->pawn[turn] | pos->pawn[!turn]) ){
+        if(!(fileMask[i] & (pos->pawn[turn] | pos->pawn[!turn])) ){
             eval_data->eval[PHASE_MG][turn] += OpenFileNearKingPenalty[PHASE_MG];
             eval_data->eval[PHASE_EG][turn] += OpenFileNearKingPenalty[PHASE_EG];
-        } 
+        }
     }
 
     // King gets a bonus or a penalty for the
