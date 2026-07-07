@@ -389,8 +389,16 @@ u64 perft(ThreadData *td, i32 depth, u8 print){
 
   n_moves = generateLegalMoves(&td->pos, move_list);
 
-  if (depth <= 1) 
+  if (depth <= 1){
+    if(print){ // A depth 1 perft still needs to report its counts
+      for (i = 0; i < n_moves; i++) {
+        printMoveShort(move_list[i]);
+        printf(": 1\n");
+      }
+      printf("Nodes searched: %" PRIu64 "\n", (u64)n_moves);
+    }
     return n_moves;
+  }
 
   for (i = 0; i < n_moves; i++) {
     #ifdef DEBUG
