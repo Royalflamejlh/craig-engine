@@ -271,7 +271,11 @@ i32 inputLoop(){
 
     while (run_program) {
         if (fgets(input, sizeof(input), stdin) == NULL) {
-            break; 
+            // stdin closed without a quit: shut everything down, otherwise
+            // the output loop spins forever and the process never exits
+            stopSearch();
+            run_program = FALSE;
+            break;
         }
         if(processInput(input)){
             break;
