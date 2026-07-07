@@ -144,15 +144,18 @@ void processGoCommand(char* input) {
         token = strtok_r(NULL, " ", &saveptr);
     }
 
+    u8 has_clock = (wtime != 0) || (btime != 0) || (winc != 0) || (binc != 0);
     if(movetime != 0){
         params.max_time = movetime;
         params.rec_time = movetime;
         params.can_shorten = FALSE;
-    } else if(infinite == TRUE){
+    } else if(infinite == TRUE || !has_clock){
+        // Depth-only searches run like infinite: with no clock the timed
+        // branch computes rec_time 0 and the search stops after depth 1
         params.rec_time = 0;
         params.max_time = 0;
         params.can_shorten = FALSE;
-    } else{ 
+    } else{
         params.max_time = calculate_max_search_time(wtime, winc, btime, binc, movestogo, copy_global_position().flags & WHITE_TURN);
         params.rec_time = calculate_rec_search_time(wtime, winc, btime, binc, movestogo, copy_global_position().flags & WHITE_TURN);
         params.can_shorten = TRUE;
