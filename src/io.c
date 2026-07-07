@@ -60,7 +60,12 @@ static void processMoves(char* str) {
         // Game moves are never unmade; reset the undo index so replaying a
         // long game cannot run off the end of the undo stack
         td.undo_stack.idx = 0;
-        make_move(&td, moveStrToType(&td.pos, moveStr));
+        Move move = moveStrToType(&td.pos, moveStr);
+        if(move == NO_MOVE){ // Never apply an unparseable or illegal move
+            printf("info string Warning: ignoring move %s and the rest of the line.\n", moveStr);
+            return;
+        }
+        make_move(&td, move);
         set_global_td(td);
 get_next_token:
         pch = strtok_r(NULL, " ", &rest);

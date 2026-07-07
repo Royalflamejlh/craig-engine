@@ -447,6 +447,10 @@ char getPiece(Position pos, i32 square){
 
 Move moveStrToType(Position* pos, char* str){
     Move moveList[MAX_MOVES] = {0};
+    if(str == NULL || strlen(str) < 4){
+        printf("info string Warning: move string too short.\n");
+        return NO_MOVE;
+    }
     i32 size = generateLegalMoves(pos, moveList);
 
     i32 from  = (str[0] - 'a') + ((str[1] - '1') * 8);
