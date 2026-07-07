@@ -964,11 +964,12 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
 
    // Check to see if the player can opt to not move and be better
-   i32 stand_pat = eval_position(pos); 
+   // Standing pat is not an option while in check
+   i32 stand_pat = eval_position(pos);
    if(!(pos->flags & IN_CHECK) && stand_pat >= beta){
       return beta;
    }
-   if( alpha < stand_pat ){
+   if( !(pos->flags & IN_CHECK) && alpha < stand_pat ){
       alpha = stand_pat;
    }
 
