@@ -176,41 +176,55 @@ void processGoCommand(char* input) {
     start_search(params);
 }
 
+static void skipSpaces(char** input){
+    while(**input == ' ') (*input)++;
+}
+
 static i32 processInput(char* input){
+    // Strip the line ending once so the fixed +N skips below can never
+    // step past the terminator into stale buffer contents
+    input[strcspn(input, "\r\n")] = '\0';
+
     if (strncmp(input, "uci", 3) == 0) {
         input += 3;
         if(strncmp(input, "newgame", 7) == 0) return 0;
         processUCI();
         fflush(stdout);
         return 0;
-    } 
+    }
     else if (strncmp(input, "isready", 7) == 0) {
         processIsReady();
         fflush(stdout);
         return 0;
     }
     else if (strncmp(input, "position", 8) == 0) {
-        input += 9;
+        input += 8;
+        skipSpaces(&input);
         stopSearch();
         if (strncmp(input, "startpos", 8) == 0) {
-            input += 9;
+            input += 8;
             set_global_position(fen_to_position(START_FEN));
         }
         else if (strncmp(input, "fen", 3) == 0) {
-            input += 4;
+            input += 3;
+            skipSpaces(&input);
             set_global_position(fen_to_position(input));
-            while (*input != 'm' && *input != '\n' && *input != '\0') {
+            while (*input != 'm' && *input != '\0') {
                 input++;
             }
         }
+        skipSpaces(&input);
         if (strncmp(input, "moves", 5) == 0) {
-            input += 6;
+            input += 5;
+            skipSpaces(&input);
             processMoves(input);
         }
         fflush(stdout);
     }
     else if (strncmp(input, "go", 2) == 0) {
-        processGoCommand(input + 3);
+        input += 2;
+        skipSpaces(&input);
+        processGoCommand(input);
     }
     else if (strncmp(input, "stop", 4) == 0){
         #ifdef DEBUG_PRINT
@@ -228,7 +242,8 @@ static i32 processInput(char* input){
     }
     #ifdef DEBUG
     else if (strncmp(input, "debug", 5) == 0){
-        input += 6;
+        input += 5;
+        skipSpaces(&input);
         if (strncmp(input, "pos", 3) == 0) {
             printPosition(copy_global_position(), TRUE);
         }
