@@ -47,6 +47,9 @@ void* timerThreadFunction(void* duration_ms_ptr) {
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec  += duration_ms / 1000;
     ts.tv_nsec += (duration_ms % 1000) * 1000000;
+    // Normalize, tv_nsec >= 1e9 makes pthread_cond_timedwait fail with EINVAL
+    ts.tv_sec  += ts.tv_nsec / 1000000000;
+    ts.tv_nsec  = ts.tv_nsec % 1000000000;
 
     u8 timed_out; // Whether or not to print after completion
 
