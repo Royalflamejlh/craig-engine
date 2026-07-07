@@ -719,16 +719,16 @@ static u64 generatePinnedPiecesColor(Position* pos, i32 turn){
     if((pos->en_passant != 0) && (k_square / 8 == (turn ? 4 : 3))){ //If can capture en-passant
         ep_pawn_square = turn ? southOne(pos->en_passant) : northOne(pos->en_passant);
     }
-    
+
     // Get a bb of squares being attacked by the king
-    attack_mask |= rookAttacks(all_pieces & ~ep_pawn_square, k_square);  
+    attack_mask |= rookAttacks(all_pieces, k_square);
     attack_mask |= bishopAttacks(all_pieces, k_square);
 
     // The pinned white pieces now contains the ones with a ray to the king
-    pinned &= attack_mask; 
+    pinned &= attack_mask;
 
     // Now get all pieces under attack as if king is queen again and these are the possible pinners
-    h_attack_mask = rookAttacks(all_pieces & ~pinned & ~ep_pawn_square, k_square);
+    h_attack_mask = rookAttacks(all_pieces & ~pinned, k_square);
     pos_pinners = h_attack_mask & (pos->queen[!turn] | pos->rook[!turn]);
     while(pos_pinners){
         i32 pinner_sq = getlsb(pos_pinners);
@@ -745,7 +745,22 @@ static u64 generatePinnedPiecesColor(Position* pos, i32 turn){
     }
 
     // Only keep the pieces that are actually pinned
-    pinned &= pin_directions; 
+    pinned &= pin_directions;
+
+    // Handle the en passant horizontal pin: a pawn that can capture ep is
+    // marked pinned when removing both it and the ep pawn exposes the king
+    // along the rank. Only those capturer pawns may be pinned this way, the
+    // ep pawn still blocks the ray for every other piece.
+    if(ep_pawn_square){
+        u64 capturers = pos->pawn[turn] & (eastOne(ep_pawn_square) | westOne(ep_pawn_square));
+        while(capturers){
+            i32 pawn_sq = getlsb(capturers);
+            u64 occ = all_pieces & ~ep_pawn_square & ~(1ULL << pawn_sq);
+            u64 ray = rookAttacks(occ, k_square) & rankMask[k_square];
+            if(ray & (pos->queen[!turn] | pos->rook[!turn])) pinned |= (1ULL << pawn_sq);
+            capturers &= capturers - 1;
+        }
+    }
     return pinned;
 }
 

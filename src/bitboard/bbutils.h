@@ -90,6 +90,8 @@ static inline u64 southTwo(u64 bb) { return (bb & ~0x000000000000FFFFULL) >> 16;
 static inline u64 soEaOne(u64 bb) { return  (bb & ~0x80808080808080FFULL) >> 7; } 
 static inline u64 soWeOne(u64 bb) { return  (bb & ~0x01010101010101FFULL) >> 9; }
 
+static inline u64 eastOne(u64 bb) { return (bb & ~0x8080808080808080ULL) << 1; }
+static inline u64 westOne(u64 bb) { return (bb & ~0x0101010101010101ULL) >> 1; }
 static inline u64 eastTwo(u64 bb) { return (bb & ~0xC0C0C0C0C0C0C0C0ULL) << 2; }
 static inline u64 westTwo(u64 bb) { return (bb & ~0x0303030303030303ULL) >> 2; }
 
