@@ -276,8 +276,7 @@ static inline void q_select_sort(i32 i, Move *moveList, i32 *moveVals, i32 size)
 static inline u32 helper_select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVals, u32 size, Move ttMove, u32 ply) {
    i32 thread_dif = (td->thread_num % 2) ? -1 : 1;
    moveVals[i] += ((i32)i * HELPER_MOVE_DISORDER) + (thread_dif * (i32)td->thread_num * HELPER_THREAD_DISORDER);
-   select_sort(td, i, evalIdx, moveList, moveVals, size, ttMove, ply);
-   return evalIdx;
+   return select_sort(td, i, evalIdx, moveList, moveVals, size, ttMove, ply);
 }
 
 /*
