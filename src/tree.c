@@ -179,7 +179,9 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
 
    if(moveList[i] == ttMove){
       moveVals[i] = TT_MOVE_BONUS;
-      return evalIdx; // Return if the next move is the TTMove
+      // Slot i now counts as evaluated, otherwise every later call sees
+      // i > evalIdx and the rest of the list is sorted on garbage values
+      return MAX(evalIdx, i + 1);
    }
 
    if(i <= evalIdx){
