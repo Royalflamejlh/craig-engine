@@ -55,7 +55,7 @@ void eval_pawns(Position * pos, EvalData* eval_data, Turn turn){
 
         // Doubled Pawn Penalty
         // Applied for the pawn in the back
-        if(!(betweenMask[square][promo_square] & pos->pawn[turn])){
+        if((betweenMask[square][promo_square] & pos->pawn[turn])){
             eval_data->eval[PHASE_MG][turn] += DoubledPawnPenalty[PHASE_MG];
             eval_data->eval[PHASE_EG][turn] += DoubledPawnPenalty[PHASE_EG];
         }
