@@ -619,6 +619,9 @@ void make_null_move(ThreadData *td){
 
     pos->flags ^= TURN_MASK;
 
+    // Material is side-to-move relative, flip it with the turn
+    pos->material_eval = -pos->material_eval;
+
     if(pos->en_passant){
         pos->hash = hash_update_enpassant(pos->hash, getlsb(pos->en_passant));
         pos->en_passant = 0ULL;
@@ -663,6 +666,9 @@ void unmake_null_move(ThreadData *td){
     
     pos->hash = hash_update_turn(pos->hash);
     pos->flags ^= TURN_MASK;
+
+    // Material is side-to-move relative, flip it back with the turn
+    pos->material_eval = -pos->material_eval;
 
     if(pos->en_passant){
         pos->hash = hash_update_enpassant(pos->hash, getlsb(pos->en_passant));
