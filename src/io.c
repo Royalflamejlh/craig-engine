@@ -11,6 +11,7 @@
 #include "globals.h"
 #include "movement.h"
 #include "search.h"
+#include "transposition.h"
 
 #ifdef DEBUG
 #include "evaluator.h"
@@ -187,7 +188,13 @@ static i32 processInput(char* input){
 
     if (strncmp(input, "uci", 3) == 0) {
         input += 3;
-        if(strncmp(input, "newgame", 7) == 0) return 0;
+        if(strncmp(input, "newgame", 7) == 0){
+            // Entries (and their stored mate distances) from the previous
+            // game are stale; there is no aging so clear the table
+            stopSearch();
+            tt_clear();
+            return 0;
+        }
         processUCI();
         fflush(stdout);
         return 0;
