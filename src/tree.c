@@ -743,7 +743,9 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    i32 bestScore = MIN_EVAL;
    u8 exact = FALSE;
    u32 evalIdx = 0; // Used for select sort
+   #ifdef DEBUG
    Position prevPos = *pos;
+   #endif
    for (i32 i = 0; i < size; i++)  {
       #ifdef DEBUG
       assert(prevPos.hash == pos->hash);
@@ -759,7 +761,9 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
             score = -helper_pv_search(td, -beta, -alpha, depth - 1, ply + 1);
          }
       }
-      *pos = prevPos;
+      // Restoring the position alone leaked one undo and hash stack slot
+      // per move, running off both stacks within a single deep search
+      unmake_move(td, moveList[i]);
       if( score >= beta ) {
          store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
