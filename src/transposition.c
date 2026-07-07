@@ -24,8 +24,10 @@ i32 init_tt(i32 size_mb){
     // On linux systems we want to specify the page for better perfomance
 #if defined(__linux__) && !defined(__ANDROID__)
     if(size_mb >= 2){
-        table = aligned_alloc(2 * MB, table_size * sizeof(TTEntry));
-        madvise(table, table_size * sizeof(TTEntry), MADV_HUGEPAGE);
+        // aligned_alloc requires the size to be a multiple of the alignment
+        u64 alloc_size = (table_size * sizeof(TTEntry) + (2 * MB - 1)) & ~(2 * MB - 1);
+        table = aligned_alloc(2 * MB, alloc_size);
+        if(table) madvise(table, alloc_size, MADV_HUGEPAGE);
     }
     else table = (TTEntry*)calloc(table_size, sizeof(TTEntry));
 #else
