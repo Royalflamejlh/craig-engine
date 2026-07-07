@@ -353,6 +353,10 @@ i32 search_tree(ThreadData *td){
             asp_upper = (asp_upper + ASP_EDGE) * 2;
             asp_lower = (asp_lower + ASP_EDGE) * 2;
          }
+         // Saturate so repeated doubling cannot overflow, 2*MAX_EVAL still
+         // pins the window to full width from any legal eval
+         asp_lower = MIN(asp_lower, 2 * MAX_EVAL);
+         asp_upper = MIN(asp_upper, 2 * MAX_EVAL);
 
          q = eval;
          asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
@@ -412,6 +416,8 @@ i32 helper_search_tree(ThreadData *td, u32 depth, i32 eval){
          asp_upper = (asp_upper + HELPER_ASP_EDGE) * 2;
          asp_lower = (asp_lower + HELPER_ASP_EDGE) * 2;
       }
+      asp_lower = MIN(asp_lower, 2 * MAX_EVAL);
+      asp_upper = MIN(asp_upper, 2 * MAX_EVAL);
       q = eval;
       asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
       asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
