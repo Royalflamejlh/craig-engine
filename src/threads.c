@@ -23,6 +23,16 @@ pthread_mutex_t timer_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t timer_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t timerThread;
 
+// Bumped on every stop; a timer only fires if its generation still matches,
+// so stale timers from earlier searches can never stop a later one and a
+// stop that arrives before the timer reaches its wait is not lost
+static u64 timer_generation = 0; // Guarded by timer_mutex
+
+typedef struct {
+    i64 duration_ms;
+    u64 generation;
+} TimerArgs;
+
 /*
  * Quits out of a thread
  */
@@ -33,20 +43,22 @@ void quit_thread(){
 /*
  * Starts a timer that prints out the best move and stops the search on completion
  */
-void* timerThreadFunction(void* duration_ms_ptr) {
+void* timerThreadFunction(void* args_ptr) {
+    pthread_detach(pthread_self()); // Never joined, do not leak the handle
+
     #ifdef DEBUG
     printf("info string Running timer thread function\n");
     fflush(stdout);
     #endif
 
-    i64 duration_ms = *(i64*)duration_ms_ptr;
-    free(duration_ms_ptr);
+    TimerArgs args = *(TimerArgs*)args_ptr;
+    free(args_ptr);
 
     //Set up time to wait to
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec  += duration_ms / 1000;
-    ts.tv_nsec += (duration_ms % 1000) * 1000000;
+    ts.tv_sec  += args.duration_ms / 1000;
+    ts.tv_nsec += (args.duration_ms % 1000) * 1000000;
     // Normalize, tv_nsec >= 1e9 makes pthread_cond_timedwait fail with EINVAL
     ts.tv_sec  += ts.tv_nsec / 1000000000;
     ts.tv_nsec  = ts.tv_nsec % 1000000000;
@@ -54,25 +66,22 @@ void* timerThreadFunction(void* duration_ms_ptr) {
     u8 timed_out; // Whether or not to print after completion
 
     pthread_mutex_lock(&timer_mutex);
-    int result = pthread_cond_timedwait(&timer_cond, &timer_mutex, &ts);
-    
-    if (result == ETIMEDOUT) {
-        timed_out = TRUE;
+    int result = 0;
+    // Wait in a predicate loop: wakeups meant for other timers or spurious
+    // wakeups go back to sleep, and a stop that ran before we got here is
+    // seen as a generation mismatch rather than lost
+    while (timer_generation == args.generation && result != ETIMEDOUT) {
+        result = pthread_cond_timedwait(&timer_cond, &timer_mutex, &ts);
+    }
+    timed_out = (result == ETIMEDOUT) && (timer_generation == args.generation);
+    pthread_mutex_unlock(&timer_mutex);
+
+
+    if(timed_out){ // Call the print function after waking up
         #ifdef DEBUG
         printf("info string Timer expired\n");
         fflush(stdout);
         #endif
-    } else {
-        timed_out = FALSE; // We dont want to print if manually stopped
-        #ifdef DEBUG
-        printf("info string Timer triggered early\n");
-        fflush(stdout);
-        #endif
-    }
-    pthread_mutex_unlock(&timer_mutex);
-    
-    
-    if(timed_out){ // Call the print function after waking up
         search_timed_out();
     }
 
@@ -81,23 +90,27 @@ void* timerThreadFunction(void* duration_ms_ptr) {
     fflush(stdout);
     #endif
 
-    return (void*)(i64)result;
+    return NULL;
 }
 
 i32 startTimerThread(i64 duration_ms) {
-    i64 *durationPtr = malloc(sizeof(i64));
+    TimerArgs *args = malloc(sizeof(TimerArgs));
     #ifdef DEBUG
     printf("info string Starting timer thread\n");
     fflush(stdout);
     #endif
 
-    if(!durationPtr){
-        printf("info string Warning failed to allocate space for duration pointer.\n");
+    if(!args){
+        printf("info string Warning failed to allocate space for timer args.\n");
         return -1;
     }
-    *durationPtr = duration_ms;
-    
-    if (pthread_create(&timerThread, NULL, timerThreadFunction, durationPtr)) {
+    args->duration_ms = duration_ms;
+    pthread_mutex_lock(&timer_mutex);
+    args->generation = timer_generation;
+    pthread_mutex_unlock(&timer_mutex);
+
+    if (pthread_create(&timerThread, NULL, timerThreadFunction, args)) {
+        free(args);
         perror("info string Failed to create timer thread\n");
         return 1;
     }
@@ -109,7 +122,7 @@ i32 startTimerThread(i64 duration_ms) {
 }
 
 /*
- * Cancels the timer thread
+ * Cancels any outstanding timer threads
  */
 void stopTimerThread() {
     #ifdef DEBUG_PRINT
@@ -118,7 +131,8 @@ void stopTimerThread() {
     #endif
 
     pthread_mutex_lock(&timer_mutex);
-    pthread_cond_signal(&timer_cond);
+    timer_generation++;
+    pthread_cond_broadcast(&timer_cond);
     pthread_mutex_unlock(&timer_mutex);
 
     #ifdef DEBUG_PRINT
