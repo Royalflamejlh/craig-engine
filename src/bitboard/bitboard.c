@@ -851,8 +851,11 @@ static void getPinnedPawnMovesAppend(i32 king_rank, i32 king_file, u64 pinned_pa
 
         if(pawn_rank == king_rank){
             if(en_passant && (pawn_rank == (turn ? 4 : 3))){
-                i32 ep_sq = getlsb(pinned_pawns);
-                if(ep_sq % 8 == pawn_file){
+                i32 ep_file = getlsb(en_passant) % 8;
+                // Only a pawn that could capture en-passant can be pinned
+                // through the ep pawn; it keeps everything but the ep capture.
+                // Any other pawn on the king's rank is genuinely pinned.
+                if(ep_file - pawn_file == 1 || pawn_file - ep_file == 1){
                     getPawnMovesAppend(1ULL << pawn_sq, ownPieces, oppPieces, 0ULL, flags, moveList, size);
                     pinned_pawns &= pinned_pawns - 1;
                     continue;
@@ -885,8 +888,11 @@ static void getPinnedPawnThreatMovesAppend(i32 king_rank, i32 king_file, u64 pin
 
         if(pawn_rank == king_rank){
             if(en_passant && (pawn_rank == (turn ? 4 : 3))){
-                i32 ep_sq = getlsb(pinned_pawns);
-                if(ep_sq % 8 == pawn_file){
+                i32 ep_file = getlsb(en_passant) % 8;
+                // Only a pawn that could capture en-passant can be pinned
+                // through the ep pawn; it keeps everything but the ep capture.
+                // Any other pawn on the king's rank is genuinely pinned.
+                if(ep_file - pawn_file == 1 || pawn_file - ep_file == 1){
                     getPawnThreatMovesAppend(1ULL << pawn_sq, ownPieces, oppPieces, 0ULL, flags, opp_king_square, moveList, size);
                     pinned_pawns &= pinned_pawns - 1;
                     continue;
