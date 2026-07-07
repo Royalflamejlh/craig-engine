@@ -50,10 +50,13 @@ static inline u32 count_bits(u64 v){
 }
 
 static inline u64 random_uint64() {
-  u64 u1, u2, u3, u4;
-  u1 = (u64)(rand()) & 0xFFFF; u2 = (u64)(rand()) & 0xFFFF;
-  u3 = (u64)(rand()) & 0xFFFF; u4 = (u64)(rand()) & 0xFFFF;
-  return u1 | (u2 << 16) | (u3 << 32) | (u4 << 48);
+  // Use 15 bit chunks: RAND_MAX is only 32767 on Windows, so taking 16
+  // bits per call left bit 15 of every chunk permanently zero
+  u64 r = 0;
+  for(i32 i = 0; i < 5; i++){
+    r = (r << 15) | ((u64)rand() & 0x7FFF);
+  }
+  return r;
 }
 
 static inline void movcpy (Move* pTarget, const Move* pSource, i32 n) {
