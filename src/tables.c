@@ -10,7 +10,7 @@
 void storeKillerMove(KillerMoves* km, int ply, Move move){ 
    if(GET_FLAGS(move) > DOUBLE_PAWN_PUSH) return; // Killer moves are quiet
    for(int i = 0; i < KMV_CNT; i++){
-      if(km->table[ply][km->kmvIdx] == move) return;
+      if(km->table[ply][i] == move) return;
    }
    km->table[ply][km->kmvIdx] = move;
    km->kmvIdx = (km->kmvIdx + 1) % KMV_CNT;
