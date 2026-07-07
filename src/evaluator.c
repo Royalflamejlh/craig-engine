@@ -350,14 +350,6 @@ void eval_kings(Position * pos, EvalData* eval_data, Turn turn){
     eval_data->eval[PHASE_MG][turn] += PST[PHASE_MG][piece][square];
     eval_data->eval[PHASE_EG][turn] += PST[PHASE_EG][piece][square];
 
-    // Mobility
-    i32 move_count = 0;
-    getKingMoves(pos, turn, &move_count);
-    if (turn  && pos->flags & W_SHORT_CASTLE) move_count++;
-    if (turn  && pos->flags & W_LONG_CASTLE ) move_count++;
-    if (!turn && pos->flags & B_SHORT_CASTLE) move_count++;
-    if (!turn && pos->flags & B_LONG_CASTLE ) move_count++;
-
     // Penalty for when there are no pawns on a file near the king
     for(i32 i = MAX(0, file-1); i <= MIN(7, file+1); i++){
         if(!(fileMask[i] & (pos->pawn[turn] | pos->pawn[!turn])) ){
