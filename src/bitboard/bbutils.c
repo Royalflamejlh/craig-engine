@@ -31,6 +31,8 @@ Position fen_to_position(char* FEN) {
             square -= 16; // Move to the start of the next rank below
         } else if (*FEN >= '1' && *FEN <= '8') {
             square += *FEN - '0'; // Skip empty squares
+        } else if (square < 0 || square > 63) {
+            break; // Malformed board field, do not write out of bounds
         } else {
             pos.charBoard[square] = *FEN;
             if(isupper(*FEN)) updateBit(&pos.color[1], square);
@@ -61,7 +63,9 @@ Position fen_to_position(char* FEN) {
     pos.flags = 0;
     if (*FEN == 'w') pos.flags |= WHITE_TURN;
     else if (*FEN == 'b') pos.flags &= ~WHITE_TURN;
-    FEN += 2;
+    // Advance field by field, a truncated FEN must not walk past its NUL
+    while (*FEN && *FEN != ' ') FEN++;
+    if (*FEN == ' ') FEN++;
 
     // Castling availability
     while (*FEN && *FEN != ' ') {
@@ -74,15 +78,17 @@ Position fen_to_position(char* FEN) {
         }
         FEN++;
     }
-    FEN++;
+    if (*FEN == ' ') FEN++;
 
     // En passant target square
     pos.en_passant = 0;
-    if (*FEN != '-') {
+    if (*FEN && *FEN != '-' && *(FEN + 1)) {
         i32 file = *FEN - 'a'; // Convert file character to 0-7
         i32 rank = *(FEN + 1) - '1'; // Convert rank character to 0-7
         i32 en_passant_square = rank * 8 + file;
-        updateBit(&pos.en_passant, en_passant_square);
+        if(en_passant_square >= 0 && en_passant_square < 64){
+            updateBit(&pos.en_passant, en_passant_square);
+        }
     }
 
     while (*FEN && *FEN != ' ') FEN++;
