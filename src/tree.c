@@ -533,7 +533,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
 
    if( depth <= 0 ) {
       i32 q_eval = q_search(td, alpha, beta, ply, 0);
-      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      if     (q_eval <= alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
       else if(q_eval >= beta) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
       else                    store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply),  PV_NODE, NO_MOVE);
       return q_eval;
@@ -733,7 +733,7 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    }
    if( depth <= 0 ) {
       i32 q_eval = q_search(td, alpha, beta, ply, 0);
-      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      if     (q_eval <= alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
       else if(q_eval >= beta) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
       else                    store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply),  PV_NODE, NO_MOVE);
       return q_eval;
@@ -852,7 +852,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
    if( depth <= 0 ){
       i32 q_eval = q_search(td, beta-1, beta, ply, 0);
-      if     (q_eval < beta-1) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      if     (q_eval <= beta-1) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
       else if(q_eval >= beta)  store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
       return q_eval;
    }
