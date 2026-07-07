@@ -379,8 +379,10 @@ void eval_kings(Position * pos, EvalData* eval_data, Turn turn){
     eval_data->eval[PHASE_EG][turn] += VirtualMobility[PHASE_EG][count_bits(virt_moves)];
 
     // Safety information from enemy pieces attacking the kings area
-    eval_data->eval[PHASE_MG][turn] -= SafetyTable[PHASE_MG][eval_data->attack_units[!turn]];
-    eval_data->eval[PHASE_EG][turn] -= SafetyTable[PHASE_EG][eval_data->attack_units[!turn]];
+    // The attack units are not capped while accumulating so clamp to the table
+    i32 attack_units = MIN(eval_data->attack_units[!turn], 99);
+    eval_data->eval[PHASE_MG][turn] -= SafetyTable[PHASE_MG][attack_units];
+    eval_data->eval[PHASE_EG][turn] -= SafetyTable[PHASE_EG][attack_units];
 
     return;
 }
