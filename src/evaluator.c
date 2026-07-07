@@ -12,12 +12,13 @@
 i32 eval_material(Position* pos){
     i32 eval = 0;
     Turn turn = pos->flags & TURN_MASK;
-    eval += KingValue   * (count_bits(pos->king[turn])   - count_bits(pos->king[!turn]));
-    eval += QueenValue  * (count_bits(pos->queen[turn])  - count_bits(pos->queen[!turn]));
-    eval += RookValue   * (count_bits(pos->rook[turn])   - count_bits(pos->rook[!turn]));
-    eval += BishopValue * (count_bits(pos->bishop[turn]) - count_bits(pos->bishop[!turn]));
-    eval += KnightValue * (count_bits(pos->knight[turn]) - count_bits(pos->knight[!turn]));
-    eval += PawnValue   * (count_bits(pos->pawn[turn])   - count_bits(pos->pawn[!turn]));
+    // Cast the counts, the u32 subtraction wraps when behind in material
+    eval += KingValue   * ((i32)count_bits(pos->king[turn])   - (i32)count_bits(pos->king[!turn]));
+    eval += QueenValue  * ((i32)count_bits(pos->queen[turn])  - (i32)count_bits(pos->queen[!turn]));
+    eval += RookValue   * ((i32)count_bits(pos->rook[turn])   - (i32)count_bits(pos->rook[!turn]));
+    eval += BishopValue * ((i32)count_bits(pos->bishop[turn]) - (i32)count_bits(pos->bishop[!turn]));
+    eval += KnightValue * ((i32)count_bits(pos->knight[turn]) - (i32)count_bits(pos->knight[!turn]));
+    eval += PawnValue   * ((i32)count_bits(pos->pawn[turn])   - (i32)count_bits(pos->pawn[!turn]));
     return eval;
 };
 
