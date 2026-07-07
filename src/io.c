@@ -125,7 +125,12 @@ void processGoCommand(char* input) {
         }else if (strcmp(token, "depth") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                params.depth = atol(token);
+                // Clamp: found_move/found_eval are MAX_DEPTH long and the
+                // search functions take an i8 depth
+                long depth = atol(token);
+                if(depth < 1) depth = 1;
+                if(depth > 127) depth = 127;
+                params.depth = (u32)depth;
             }
         }else if (strcmp(token, "perft") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
