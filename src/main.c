@@ -54,6 +54,8 @@ i32 main(void) {
 
     launch_threads();
     stopSearch();
+    // Wait for in-flight search threads before freeing what they use
+    join_search_threads();
     printf("info string All threads have finished.\n");
     free_globals();
     tt_free();

@@ -189,10 +189,25 @@ void *search_thread_entry(void *arg) {
     return NULL;
 }
 
+static u8 search_threads_started = FALSE;
+
+/*
+ * Reaps the search threads of the previous search. They exit shortly after
+ * run_get_best_move goes false; without the join every go leaked a thread.
+ */
+void join_search_threads(){
+    if(!search_threads_started) return;
+    for (i32 i = 0; i < NUM_THREADS; i++) {
+        pthread_join(search_threads[i], NULL);
+    }
+    search_threads_started = FALSE;
+}
+
 void start_search_threads(){
     #ifdef DEBUG_PRINT
     printf("info string starting search threads\n");
     #endif
+    join_search_threads();
     run_get_best_move = TRUE;
     for (i32 i = 0; i < NUM_THREADS; i++) {
         u32* thread_num = malloc(sizeof(u32));
@@ -202,6 +217,7 @@ void start_search_threads(){
         }
         *thread_num = i;
         pthread_create(&search_threads[i], NULL, search_thread_entry, thread_num);
+        search_threads_started = TRUE;
     }
 }
 

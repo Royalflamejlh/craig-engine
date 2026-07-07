@@ -9,5 +9,6 @@ i32 startTimerThread(i64 durationInSeconds);
 void stopTimerThread();
 void start_search_threads();
 void stopSearchThreads();
+void join_search_threads();
 void quit_thread();
 i32 launch_threads(void);
