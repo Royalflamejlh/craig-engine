@@ -542,14 +542,14 @@ u64 millis(){
  */
 u32 calculate_rec_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 moves_remain, u8 turn){
     u32 time = 0;
-    u32 advantage = 0;
+    i64 advantage = 0; // Signed, unsigned subtraction wraps when behind on the clock
     if(wtime == 0 && winc == 0 && btime == 0 && binc == 0) return 0;
     if(turn){
         time = wtime + winc;
-        advantage = wtime - btime;
+        advantage = (i64)wtime - (i64)btime;
     } else{
         time = btime + binc;
-        advantage = btime - wtime;
+        advantage = (i64)btime - (i64)wtime;
     }
     if(moves_remain) return (time / moves_remain);
     if(time <= 10) return 1;
