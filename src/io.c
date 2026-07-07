@@ -229,6 +229,10 @@ static i32 processInput(char* input){
         fflush(stdout);
     }
     else if (strncmp(input, "go", 2) == 0) {
+        if(run_get_best_move){ // A second go would race the running search
+            printf("info string Warning: search already running, ignoring go.\n");
+            return 0;
+        }
         input += 2;
         skipSpaces(&input);
         processGoCommand(input);
@@ -237,8 +241,11 @@ static i32 processInput(char* input){
         #ifdef DEBUG_PRINT
         printf("info string Stopping\n");
         #endif
+        // Only answer with a bestmove if a search was actually running,
+        // a late stop after the timer already printed must not repeat it
+        u8 was_searching = run_get_best_move;
         stopSearch();
-        print_best_move = TRUE;
+        if(was_searching) print_best_move = TRUE;
     }
     else if (strncmp(input, "quit", 4) == 0){
         printf("info string Closing Engine\n");
