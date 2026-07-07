@@ -340,9 +340,11 @@ i32 outputLoop(){
     while(run_program){
         if(print_pv_info){
             SearchData data = get_global_pv_data();
-            printPVInfo(data);
+            if(data.pv_array){ // get_global_pv_data mallocs, guard failure
+                printPVInfo(data);
+                free(data.pv_array);
+            }
             print_pv_info = FALSE;
-            free(data.pv_array);
         }
         if(print_best_move){
             Move move = get_global_best_move();
