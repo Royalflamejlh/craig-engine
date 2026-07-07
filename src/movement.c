@@ -573,8 +573,9 @@ void unmake_move(ThreadData *td, Move move){
 
     if(turn) pos->fullmove_number--;
 
-    td->hash_stack.cur_idx = (td->hash_stack.cur_idx - 1) % HASHSTACK_SIZE;
-    
+    // Add HASHSTACK_SIZE before the modulo, in C (0 - 1) % n is -1
+    td->hash_stack.cur_idx = (td->hash_stack.cur_idx + HASHSTACK_SIZE - 1) % HASHSTACK_SIZE;
+
     pos->stage = calculateStage(pos);
 
     #ifdef DEBUG
