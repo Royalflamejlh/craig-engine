@@ -174,6 +174,24 @@ static double calculateEBF(){
 #define CAPTURE_MOVE_BONUS  2000000 // Bonus for move being a capture
 #define KILLER_MOVE_BONUS   1000000 // Bonus for move being killer move
 
+// Mate scores are relative to the root (CHECKMATE_VALUE - ply). The TT is
+// probed from arbitrary plies, so convert mate scores to be relative to the
+// node when storing and back to root-relative when probing, otherwise the
+// reported mate distance is wrong and the search cannot converge on a mate.
+#define MATE_BOUND (CHECKMATE_VALUE - MAX_DEPTH)
+
+static inline i32 eval_to_tt(i32 eval, u8 ply){
+   if(eval >  MATE_BOUND) return eval + ply;
+   if(eval < -MATE_BOUND) return eval - ply;
+   return eval;
+}
+
+static inline i32 eval_from_tt(i32 eval, u8 ply){
+   if(eval >  MATE_BOUND) return eval - ply;
+   if(eval < -MATE_BOUND) return eval + ply;
+   return eval;
+}
+
 u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVals, u32 size, Move ttMove, u32 ply) {
    u32 maxIdx = i;
 
@@ -483,15 +501,16 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       #endif
       ttMove = ttEntry.fields.move;
       if(ttEntry.fields.depth >= depth){
+         i32 tt_eval = eval_from_tt(ttEntry.fields.eval, ply);
          switch (ttEntry.fields.node_type) {
             case PV_NODE: // Exact value
                #ifdef DEBUG
                debug[PVS][NODE_TT_PVS_RET]++;
                #endif
                td->pv_array[ply] = ttEntry.fields.move;
-               return ttEntry.fields.eval;
+               return tt_eval;
             case CUT_NODE: // Lower bound
-               if (ttEntry.fields.eval >= beta){
+               if (tt_eval >= beta){
                   #ifdef DEBUG
                   debug[PVS][NODE_TT_BETA_RET]++;
                   #endif
@@ -499,7 +518,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
                }
                break;
             case ALL_NODE: // Upper bound
-               if (ttEntry.fields.eval < alpha){
+               if (tt_eval < alpha){
                   #ifdef DEBUG
                   debug[PVS][NODE_TT_ALPHA_RET]++;
                   #endif
@@ -514,9 +533,9 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
 
    if( depth <= 0 ) {
       i32 q_eval = q_search(td, alpha, beta, ply, 0);
-      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, q_eval, ALL_NODE, NO_MOVE);
-      else if(q_eval >= beta) store_tt_entry(pos->hash, 0, q_eval, CUT_NODE, NO_MOVE);
-      else                    store_tt_entry(pos->hash, 0, q_eval,  PV_NODE, NO_MOVE);
+      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      else if(q_eval >= beta) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
+      else                    store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply),  PV_NODE, NO_MOVE);
       return q_eval;
    }
 
@@ -622,10 +641,10 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       #endif
       
       if( score >= beta ) { //Beta cutoff
-         store_tt_entry(pos->hash, depth, score, CUT_NODE, moveList[i]);
+         store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
          //storeHistoryMove(pos->flags, moveList[i], depth);
-      
+
          #ifdef DEBUG
          //printf("Returning beta cutoff: %d >= %d\n", score, beta);
          debug[PVS][NODE_BETA_CUT]++;
@@ -649,10 +668,10 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    }
    if (exact) {
       // PV Node (exact value)
-      store_tt_entry(pos->hash, depth, alpha, PV_NODE, td->pv_array[ply]);
+      store_tt_entry(pos->hash, depth, eval_to_tt(alpha, ply), PV_NODE, td->pv_array[ply]);
    } else {
       // ALL Node (upper bound)
-      store_tt_entry(pos->hash, depth, bestScore, ALL_NODE, bestMove);
+      store_tt_entry(pos->hash, depth, eval_to_tt(bestScore, ply), ALL_NODE, bestMove);
    }
    #ifdef DEBUG
    debug[PVS][NODE_ALPHA_RET]++;
@@ -692,17 +711,18 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       #endif
       ttMove = ttEntry.fields.move;
       if(ttEntry.fields.depth >= depth){
+         i32 tt_eval = eval_from_tt(ttEntry.fields.eval, ply);
          switch (ttEntry.fields.node_type) {
             case PV_NODE: // Exact value
                td->pv_array[ply] = ttEntry.fields.move;
-               return ttEntry.fields.eval;
+               return tt_eval;
             case CUT_NODE: // Lower bound
-               if (ttEntry.fields.eval >= beta){
+               if (tt_eval >= beta){
                   return beta;
                }
                break;
             case ALL_NODE: // Upper bound
-               if (ttEntry.fields.eval < alpha){
+               if (tt_eval < alpha){
                   return alpha;
                }
                break;
@@ -713,9 +733,9 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    }
    if( depth <= 0 ) {
       i32 q_eval = q_search(td, alpha, beta, ply, 0);
-      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, q_eval, ALL_NODE, NO_MOVE);
-      else if(q_eval >= beta) store_tt_entry(pos->hash, 0, q_eval, CUT_NODE, NO_MOVE);
-      else                    store_tt_entry(pos->hash, 0, q_eval,  PV_NODE, NO_MOVE);
+      if     (q_eval < alpha) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      else if(q_eval >= beta) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
+      else                    store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply),  PV_NODE, NO_MOVE);
       return q_eval;
    }
    
@@ -741,7 +761,7 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       }
       *pos = prevPos;
       if( score >= beta ) {
-         store_tt_entry(pos->hash, depth, score, CUT_NODE, moveList[i]);
+         store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
          return beta;
       }
@@ -756,9 +776,9 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       }
    }
    if (exact) {
-      store_tt_entry(pos->hash, depth, alpha, PV_NODE, td->pv_array[ply]);
+      store_tt_entry(pos->hash, depth, eval_to_tt(alpha, ply), PV_NODE, td->pv_array[ply]);
    } else {
-      store_tt_entry(pos->hash, depth, bestScore, ALL_NODE, bestMove);
+      store_tt_entry(pos->hash, depth, eval_to_tt(bestScore, ply), ALL_NODE, bestMove);
    }
    return alpha;
 }
@@ -799,15 +819,16 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
       #endif
       ttMove = ttEntry.fields.move;
       if(ttEntry.fields.depth >= depth){
+         i32 tt_eval = eval_from_tt(ttEntry.fields.eval, ply);
          switch (ttEntry.fields.node_type) {
             case PV_NODE: // Exact value
                #ifdef DEBUG
                debug[ZWS][NODE_TT_PVS_RET]++;
                #endif
-               return ttEntry.fields.eval;
+               return tt_eval;
                break;
             case CUT_NODE: // Lower bound
-               if (ttEntry.fields.eval >= beta){
+               if (tt_eval >= beta){
                   #ifdef DEBUG
                   debug[ZWS][NODE_TT_BETA_RET]++;
                   #endif
@@ -815,7 +836,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
                }
                break;
             case ALL_NODE:
-               if (ttEntry.fields.eval < beta-1){
+               if (tt_eval < beta-1){
                   #ifdef DEBUG
                   debug[ZWS][NODE_TT_ALPHA_RET]++;
                   #endif
@@ -831,8 +852,8 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
    if( depth <= 0 ){
       i32 q_eval = q_search(td, beta-1, beta, ply, 0);
-      if     (q_eval < beta-1) store_tt_entry(pos->hash, 0, q_eval, ALL_NODE, NO_MOVE);
-      else if(q_eval >= beta)  store_tt_entry(pos->hash, 0, q_eval, CUT_NODE, NO_MOVE);
+      if     (q_eval < beta-1) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
+      else if(q_eval >= beta)  store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
       return q_eval;
    }
 
@@ -909,7 +930,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
       #endif
 
       if( score >= beta ){ // Beta Cutoff
-         store_tt_entry(pos->hash, depth, score, CUT_NODE, moveList[i]);
+         store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
          //storeHistoryMove(pos->flags, moveList[i], depth);
          #ifdef DEBUG
