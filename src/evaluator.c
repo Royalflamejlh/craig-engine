@@ -370,6 +370,7 @@ void eval_kings(Position * pos, EvalData* eval_data, Turn turn){
     // number of friendly pawns in its area
     i32 pawns_near_cnt = count_bits(eval_data->king_area[turn] & pos->pawn[turn]);
     eval_data->eval[PHASE_MG][turn] += PawnsInKingArea[PHASE_MG][pawns_near_cnt];
+    eval_data->eval[PHASE_EG][turn] += PawnsInKingArea[PHASE_EG][pawns_near_cnt];
 
     // The king loses eval if its very susceptible to sliding attacks, to do this we
     // look at how it can move as a queen
