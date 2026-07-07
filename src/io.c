@@ -266,11 +266,32 @@ static i32 processInput(char* input){
 }
 
 i32 inputLoop(){
-    char input[4096];
-    input[4095] = '\0';
+    // Grown on demand: a position command replaying a long game can
+    // far exceed a fixed line buffer, and splitting it misparses moves
+    size_t cap = 4096;
+    char* input = malloc(cap);
+    if(input == NULL) return -1;
 
     while (run_program) {
-        if (fgets(input, sizeof(input), stdin) == NULL) {
+        size_t len = 0;
+        input[0] = '\0';
+        u8 got_line = FALSE;
+        while (fgets(input + len, (int)(cap - len), stdin) != NULL) {
+            len += strlen(input + len);
+            if (len > 0 && input[len - 1] == '\n') {
+                got_line = TRUE;
+                break;
+            }
+            if (cap - len >= 2) { // EOF ended the line early
+                got_line = TRUE;
+                break;
+            }
+            char* new_input = realloc(input, cap * 2); // Line filled the buffer
+            if (new_input == NULL) break;
+            input = new_input;
+            cap *= 2;
+        }
+        if (!got_line) {
             // stdin closed without a quit: shut everything down, otherwise
             // the output loop spins forever and the process never exits
             stopSearch();
@@ -281,6 +302,7 @@ i32 inputLoop(){
             break;
         }
     }
+    free(input);
     return 0;
 }
 
