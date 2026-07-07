@@ -20,16 +20,23 @@ void initializeNodePool(void) {
 }
 
 static void resizeNodePool(void) {
-    size_t newSize = nodePool.size * 2;
-    nodePool.nodes = (Node*)realloc(nodePool.nodes, newSize * sizeof(Node));
-    nodePool.used = (i32*)realloc(nodePool.used, newSize * sizeof(i32));
+    size_t oldSize = nodePool.size;
+    size_t newSize = oldSize * 2;
+    Node* newNodes = (Node*)realloc(nodePool.nodes, newSize * sizeof(Node));
+    if (newNodes) nodePool.nodes = newNodes;
+    i32* newUsed = (i32*)realloc(nodePool.used, newSize * sizeof(i32));
+    if (newUsed) nodePool.used = newUsed;
+    if (!newNodes || !newUsed) {
+        perror("Failed to resize node pool");
+        return; // Keep the old size, allocateNode will return NULL_NODE
+    }
 
-    for (size_t i = nodePool.size; i < newSize; i++) {
+    for (size_t i = oldSize; i < newSize; i++) {
         nodePool.used[i] = 0;
     }
 
     nodePool.size = newSize;
-    nodePool.nextAvailable = nodePool.size;
+    nodePool.nextAvailable = oldSize; // First slot of the newly added region
 }
 
 size_t allocateNode(void) {
