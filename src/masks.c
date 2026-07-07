@@ -19,7 +19,7 @@ void init_masks(){
     //     0 0 0
     //       p 
     for(Turn turn = 0; turn < 2; turn++){
-        for(Square sq = A1; sq < H8; sq++){
+        for(Square sq = A1; sq <= H8; sq++){
             PassedPawnMask[turn][sq] = 0;
             i32 file = sq % 8;
             i32 rank = sq / 8;
@@ -42,7 +42,7 @@ void init_masks(){
     //  0 0 0 0 0
     //    0 0 0
     //      0
-    for(Square sq = A1; sq < H8; sq++){
+    for(Square sq = A1; sq <= H8; sq++){
         u64 mask = 1ULL << sq;
         mask |= kingAttacks(sq);
         mask |= northTwo(1ULL << sq);
