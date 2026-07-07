@@ -72,6 +72,13 @@ get_next_token:
     }
 }
 
+// GUIs can send negative clock values (e.g. wtime -50 at flag fall),
+// which must not wrap around when stored unsigned
+static u32 parseTimeToken(const char* token){
+    long value = atol(token);
+    return value > 0 ? (u32)value : 0;
+}
+
 void processGoCommand(char* input) {
     char* token;
     char* saveptr;
@@ -95,32 +102,32 @@ void processGoCommand(char* input) {
         } else if (strcmp(token, "wtime") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                wtime = atol(token);
+                wtime = parseTimeToken(token);
             }
         } else if (strcmp(token, "winc") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                winc = atol(token);
+                winc = parseTimeToken(token);
             }
         } else if (strcmp(token, "btime") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                btime = atol(token);
+                btime = parseTimeToken(token);
             }
         } else if (strcmp(token, "binc") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                binc = atol(token);
+                binc = parseTimeToken(token);
             }
         } else if (strcmp(token, "movetime") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                movetime = atol(token);
+                movetime = parseTimeToken(token);
             }
         } else if (strcmp(token, "movestogo") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                movestogo = atol(token);
+                movestogo = parseTimeToken(token);
             }
         }else if (strcmp(token, "depth") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
