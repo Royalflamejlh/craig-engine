@@ -1,4 +1,5 @@
 #include "io.h"
+#include <unistd.h>
 #include "bitboard/bbutils.h"
 #include <stdio.h>
 #include <stdbool.h>
@@ -351,6 +352,7 @@ i32 outputLoop(){
             #endif
             print_best_move = FALSE;
         }
+        usleep(1000); // Poll the print flags without pegging a core
     }
     return 0;
 }
