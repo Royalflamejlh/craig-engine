@@ -51,10 +51,11 @@ static inline u32 count_bits(u64 v){
 
 static inline u64 random_uint64() {
   // Use 15 bit chunks: RAND_MAX is only 32767 on Windows, so taking 16
-  // bits per call left bit 15 of every chunk permanently zero
+  // bits per call left bit 15 of every chunk permanently zero. The mask
+  // drops the bits that would shift out of the top on the last round.
   u64 r = 0;
   for(i32 i = 0; i < 5; i++){
-    r = (r << 15) | ((u64)rand() & 0x7FFF);
+    r = ((r & 0x0001FFFFFFFFFFFFULL) << 15) | ((u64)rand() & 0x7FFF);
   }
   return r;
 }
