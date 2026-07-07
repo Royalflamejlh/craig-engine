@@ -484,8 +484,9 @@ u64 getKnightMoves(Position* pos, Turn turn, i32* move_count) {
 
     while (knights) {
         i32 square = getlsb(knights);
-        all_moves |= knightMoves[square] & ~ownPieces;
-        u64 temp = all_moves;
+        u64 moves = knightMoves[square] & ~ownPieces;
+        all_moves |= moves;
+        u64 temp = moves;
         while(temp){
             (*move_count)++;
             temp &= temp - 1;
