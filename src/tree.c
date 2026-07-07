@@ -325,21 +325,27 @@ i32 search_tree(ThreadData *td){
       //Calculate the Aspiration Window
       asp_upper = asp_lower = ASP_EDGE;
       i32 q = eval;
+      // Clamp the window to the legal eval range: with no legal moves at the
+      // root the pv stays empty and the window otherwise doubles without
+      // bound until the arithmetic overflows
+      i32 asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
+      i32 asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
       #ifdef DEBUG
       if(debug_print_search){
-         printf("Running with window: %d, %d (eval_prev: %d, depth: %d)\n", q-asp_lower, q+asp_upper, eval, td->depth);
+         printf("Running with window: %d, %d (eval_prev: %d, depth: %d)\n", asp_min, asp_max, eval, td->depth);
       }
       #endif
-      eval = pv_search(td, q-asp_lower, q+asp_upper, td->depth, 0);
+      eval = pv_search(td, asp_min, asp_max, td->depth, 0);
       td->pos = prev_pos;
-      while(eval <= q-asp_lower || eval >= q+asp_upper || td->pv_array[0] == NO_MOVE){
-         if(abs(eval) == CHECKMATE_VALUE) break;
-         if(eval <= q-asp_lower){
+      while(eval <= asp_min || eval >= asp_max || td->pv_array[0] == NO_MOVE){
+         // A full width search is as wide as it gets, accept its result
+         if(asp_min == MIN_EVAL + 1 && asp_max == MAX_EVAL - 1) break;
+         if(eval <= asp_min){
             asp_upper = ASP_EDGE;
             asp_lower = (asp_lower + ASP_EDGE) * 2;
             td->time_pref = EXTEND_TIME; // Extend time if we miss the window low
          }
-         else if(eval >= q+asp_upper){
+         else if(eval >= asp_max){
             asp_upper = (asp_upper + ASP_EDGE) * 2;
             asp_lower = ASP_EDGE;
          }
@@ -347,18 +353,21 @@ i32 search_tree(ThreadData *td){
             asp_upper = (asp_upper + ASP_EDGE) * 2;
             asp_lower = (asp_lower + ASP_EDGE) * 2;
          }
-         
+
+         q = eval;
+         asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
+         asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
+
          #ifdef DEBUG
          if(debug_print_search){
-            printf("Running again with window: %d, %d (eval: %d, q: %d, move: ", q-asp_lower, q+asp_upper, eval, q);
+            printf("Running again with window: %d, %d (eval: %d, q: %d, move: ", asp_min, asp_max, eval, q);
             printMove(td->pv_array[0]);
             printf(", depth: %d", td->depth);
             printf(")\n");
          }
          #endif
 
-         q = eval;
-         eval = pv_search(td, q-asp_lower, q+asp_upper, td->depth, 0);
+         eval = pv_search(td, asp_min, asp_max, td->depth, 0);
          td->pos = prev_pos;
       }
    }
@@ -385,14 +394,17 @@ i32 helper_search_tree(ThreadData *td, u32 depth, i32 eval){
    i32 asp_lower, asp_upper;
    asp_upper = asp_lower = HELPER_ASP_EDGE;
    i32 q = eval;
-   eval = helper_pv_search(td, q-asp_lower, q+asp_upper, depth, 0);
-   while(eval <= q-asp_lower || eval >= q+asp_upper || td->pv_array[0] == NO_MOVE){
-      if(abs(eval) == CHECKMATE_VALUE) break;
-      if(eval <= q-asp_lower){
+   // Clamped for the same reason as search_tree
+   i32 asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
+   i32 asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
+   eval = helper_pv_search(td, asp_min, asp_max, depth, 0);
+   while(eval <= asp_min || eval >= asp_max || td->pv_array[0] == NO_MOVE){
+      if(asp_min == MIN_EVAL + 1 && asp_max == MAX_EVAL - 1) break;
+      if(eval <= asp_min){
          asp_upper = HELPER_ASP_EDGE;
          asp_lower = (asp_lower + HELPER_ASP_EDGE) * 2;
       }
-      else if(eval >= q+asp_upper){
+      else if(eval >= asp_max){
          asp_upper = (asp_upper + HELPER_ASP_EDGE) * 2;
          asp_lower = HELPER_ASP_EDGE;
       }
@@ -401,7 +413,9 @@ i32 helper_search_tree(ThreadData *td, u32 depth, i32 eval){
          asp_lower = (asp_lower + HELPER_ASP_EDGE) * 2;
       }
       q = eval;
-      eval = helper_pv_search(td, q-asp_lower, q+asp_upper, depth, 0);
+      asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
+      asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
+      eval = helper_pv_search(td, asp_min, asp_max, depth, 0);
    }
    return eval;
 }
