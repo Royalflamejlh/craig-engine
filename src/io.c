@@ -57,6 +57,9 @@ static void processMoves(char* str) {
         }
         //printf("Move String found: %s", moveStr);
         ThreadData td = copy_global_td();
+        // Game moves are never unmade; reset the undo index so replaying a
+        // long game cannot run off the end of the undo stack
+        td.undo_stack.idx = 0;
         make_move(&td, moveStrToType(&td.pos, moveStr));
         set_global_td(td);
 get_next_token:
