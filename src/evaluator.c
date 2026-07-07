@@ -48,7 +48,7 @@ void eval_pawns(Position * pos, EvalData* eval_data, Turn turn){
         eval_data->eval[PHASE_EG][turn] += PST[PHASE_EG][piece][square];
 
         // Passed Pawn Bonus
-        if((PassedPawnMask[turn][square] & pos->pawn[!turn])){
+        if(!(PassedPawnMask[turn][square] & pos->pawn[!turn])){
             eval_data->eval[PHASE_MG][turn] += PassedPawnBonus[PHASE_MG];
             eval_data->eval[PHASE_EG][turn] += PassedPawnBonus[PHASE_EG];
         }
