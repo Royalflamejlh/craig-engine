@@ -38,6 +38,7 @@ void init_globals(){
     memset(&global_td, 0, sizeof(ThreadData));
     global_td.thread_num = 1;
     global_td.pos = fen_to_position(START_FEN);
+    global_td.hash_stack.hash[0] = global_td.pos.hash;
     pthread_mutex_lock(&mutex_global_PV);
     global_sd.pv_array = calloc(MAX_DEPTH, sizeof(Move));
     global_sd.depth = 0;
@@ -122,6 +123,8 @@ void set_global_position(Position pos){
     memset(&global_td, 0, sizeof(ThreadData));
     global_td.thread_num = 1;
     global_td.pos = pos;
+    // Seed the hash stack so the root position takes part in repetition checks
+    global_td.hash_stack.hash[0] = pos.hash;
     reset_global_pv_data();
     pthread_mutex_unlock(&mutex_global_td);
 }

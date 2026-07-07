@@ -154,10 +154,14 @@ void *output_thread_entry(void *arg) {
 void *search_thread_entry(void *arg) {
     u32 thread_num = *(u32*)arg;
     free(arg);
+    ThreadData global = copy_global_td();
     ThreadData td = {0};
     td.thread_num = thread_num;
     td.is_helper_thread = thread_num >= NUM_MAIN_THREADS;
-    td.pos = copy_global_position();
+    td.pos = global.pos;
+    // Bring the game history along, otherwise the search cannot
+    // recognize repetitions involving the root or earlier game positions
+    td.hash_stack = global.hash_stack;
 
     #ifdef DEBUG_PRINT
     printf("info string Search Thread Starting\n");
