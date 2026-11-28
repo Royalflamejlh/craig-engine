@@ -545,6 +545,29 @@ u64 millis(){
     return _t.tv_sec*1000 + lround(_t.tv_nsec/1e6);
 }
 
+#include <stdarg.h>
+void craig_trace(const char* fmt, ...){
+    static FILE* trace_file = NULL;
+    static i32 checked = 0;
+    if(!checked){
+        checked = 1;
+        const char* base = getenv("CRAIG_TRACE");
+        if(base){
+            char path[512];
+            snprintf(path, sizeof(path), "%s.%d", base, getpid());
+            trace_file = fopen(path, "a");
+        }
+    }
+    if(trace_file == NULL) return;
+    fprintf(trace_file, "[%" PRIu64 "] ", millis());
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(trace_file, fmt, args);
+    va_end(args);
+    fprintf(trace_file, "\n");
+    fflush(trace_file);
+}
+
 /*
  * Returns the recommended search time
  */
@@ -579,7 +602,18 @@ u32 calculate_max_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 move
         time = btime + binc;
     }
     if(moves_remain) return (time / moves_remain);
-    return (time / 5) + 1;
+    u32 max = (time / 5) + 1;
+    // With a low clock the old bound settles at spending one increment
+    // per move, hovering just above the flag where any output or
+    // scheduling latency loses on time. Spend under the increment
+    // instead so the clock climbs back to a safe cushion.
+    u32 remaining = turn ? wtime : btime;
+    u32 inc       = turn ? winc  : binc;
+    if(remaining < 1000){
+        u32 rebuild = (inc / 2) + (remaining / 20) + 1;
+        max = MIN(max, rebuild);
+    }
+    return max;
 }
 
 /**

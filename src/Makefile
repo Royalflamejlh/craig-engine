@@ -4,7 +4,7 @@
 
 L_CC = clang
 W_CC = x86_64-w64-mingw32-gcc
-SRC  = $(wildcard *.c bitboard/*.c tests/*.c)
+SRC  = $(wildcard *.c bitboard/*.c tests/*.c nnue/*.c)
 EXE  = craig
 
 CLANG_TIDY ?= C:/msys64/mingw64/bin/clang-tidy.exe
@@ -32,6 +32,8 @@ W_ROBJS = $(SRC:.c=.wr.o)
 ##
 
 WRN_FLAGS = -std=gnu11 -Wall -Wextra -Wshadow -Winline -Wno-format-security
+# Track header dependencies so struct changes rebuild every user
+DEP_FLAGS = -MMD -MP
 SAN_FLAGS = -fsanitize=address -fno-omit-frame-pointer -fsanitize=undefined -fsanitize=nullability -fsanitize=integer
 
 L_FLAGS = -march=native
@@ -55,13 +57,15 @@ l_profile: $(L_POBJS)
 	$(L_CC) $(L_POBJS) $(L_LIBS) $(PFLAGS) $(L_FLAGS) -o $(EXE)-prof.engine
 
 %.ld.o: %.c
-	$(L_CC) $(DFLAGS) $(L_FLAGS) $(SAN_FLAGS) -c $< -o $@
+	$(L_CC) $(DFLAGS) $(DEP_FLAGS) $(L_FLAGS) $(SAN_FLAGS) -c $< -o $@
 
 %.lr.o: %.c
-	$(L_CC) $(RFLAGS) $(L_FLAGS) -c $< -o $@
+	$(L_CC) $(RFLAGS) $(DEP_FLAGS) $(L_FLAGS) -c $< -o $@
 
 %.lp.o: %.c
-	$(L_CC) $(PFLAGS) $(L_FLAGS) -c $< -o $@
+	$(L_CC) $(PFLAGS) $(DEP_FLAGS) $(L_FLAGS) -c $< -o $@
+
+-include $(L_DOBJS:.o=.d) $(L_ROBJS:.o=.d) $(L_POBJS:.o=.d)
 ##
 # Build Targets for Windows
 ##
@@ -114,6 +118,7 @@ release: l_release w_release
 all: linux windows
 
 clean:
-	rm -f *.engine *.exe *.ld.o *.lr.o *.lp.o *.wd.o *.wr.o *.out *.wp.o
-	rm -f ./bitboard/*.ld.o ./bitboard/*.lr.o ./bitboard/*.lp.o ./bitboard/*.wd.o ./bitboard/*.wr.o ./bitboard/*.wp.o
-	rm -f ./tests/*.ld.o ./tests/*.lr.o ./tests/*.lp.o ./tests/*.wd.o ./tests/*.wr.o ./tests/*.wp.o
+	rm -f *.engine *.exe *.ld.o *.lr.o *.lp.o *.wd.o *.wr.o *.out *.wp.o *.d
+	rm -f ./bitboard/*.ld.o ./bitboard/*.lr.o ./bitboard/*.lp.o ./bitboard/*.wd.o ./bitboard/*.wr.o ./bitboard/*.wp.o ./bitboard/*.d
+	rm -f ./tests/*.ld.o ./tests/*.lr.o ./tests/*.lp.o ./tests/*.wd.o ./tests/*.wr.o ./tests/*.wp.o ./tests/*.d
+	rm -f ./nnue/*.ld.o ./nnue/*.lr.o ./nnue/*.lp.o ./nnue/*.wd.o ./nnue/*.wr.o ./nnue/*.wp.o ./nnue/*.d

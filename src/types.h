@@ -191,6 +191,16 @@ typedef enum {
     END_GAME
 } Stage;
 
+#ifndef NNUE_HIDDEN
+#define NNUE_HIDDEN 256
+#endif
+
+typedef struct {
+    // First layer sums for each perspective, indexed [BLACK]/[WHITE].
+    // Lives inside Position so position copies stay self-contained.
+    i16 v[2][NNUE_HIDDEN];
+} Accumulator;
+
 typedef struct {            //Each size of 2 array contains {Black, White}
     u64 pawn[2];     
     u64 bishop[2];
@@ -214,6 +224,8 @@ typedef struct {            //Each size of 2 array contains {Black, White}
     u64 hash; //Hash of the position
 
     i32 material_eval;
+
+    Accumulator acc; //NNUE accumulator, kept in sync by make/unmake
 
     Stage stage; //The stage of the game
 
@@ -298,6 +310,7 @@ typedef enum {
 typedef struct{
     i32 thread_num;
     u8 is_helper_thread;
+    u64 search_gen; //Generation of the position this search belongs to
     Move pv_array[MAX_DEPTH];
     KillerMoves km;
     u32 depth;

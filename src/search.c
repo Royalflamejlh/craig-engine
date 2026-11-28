@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include "search.h"
 #include "bitboard/bbutils.h"
+#include "movement.h"
 #include "threads.h"
 #include "globals.h"
 #include "tree.h"
@@ -17,6 +18,20 @@
 #endif
 
 _Atomic volatile u8 is_searching;          // Flag for if search loop is running
+
+// A search must announce its bestmove exactly once, but the soft stop in
+// the search loop, the hard timer and the UCI stop command can all race
+// to do it. Whoever claims this token first is the one that prints;
+// a second bestmove desynchronizes the UCI dialogue with the GUI.
+static _Atomic volatile u8 search_finalized = TRUE;
+
+/*
+ * Claims the right to finish the current search, returns TRUE for
+ * exactly one caller per search
+ */
+u8 try_finalize_search(void){
+    return !atomic_exchange(&search_finalized, TRUE);
+}
 _Atomic volatile u8 is_helpers_searching;  // Flag for if helper loop is running
 _Atomic volatile u8 can_shorten;           // Flag for if can leave before timer finishes
 _Atomic volatile u8 print_on_depth;        // Flag for whether or not to print when expected depth is reached
@@ -51,8 +66,14 @@ void start_search(SearchParameters params){
     search_time  = params.rec_time;
     start_time   = millis();
     can_shorten  = params.can_shorten;
-    
-    start_search_threads(); // Launch Threads
+
+    craig_trace("start_search rec=%u max=%u depth=%u shorten=%d", params.rec_time, params.max_time, params.depth, params.can_shorten);
+
+    start_search_threads(); // Launch Threads (reaps the previous search first)
+
+    // Reset only after the previous search's threads are joined: a dying
+    // searcher claiming the fresh token would leave this search unstoppable
+    search_finalized = FALSE;
 
     if(params.max_time){ // If a time has been set setup the timer (Under a second the timer will not have time to launch)
         #ifdef DEBUG
@@ -72,17 +93,19 @@ void search_timed_out(void){
         #ifdef DEBUG_PRINT
         printf("info string Max time hit setting searchtime to 0\n");
         #endif
+        craig_trace("timer fired: no best move yet, search_time=0");
         search_time = 0;
     }
-    else if(run_get_best_move){
+    else if(run_get_best_move && try_finalize_search()){
         #ifdef DEBUG_PRINT
         printf("info string Max time hit stopping search\n");
         #endif
+        craig_trace("timer fired: stopping search");
         stopSearchThreads();
         print_best_move = TRUE;
     }
     else{
-        printf("info string Warning: Timer finished but no search is running or move is found!\n");
+        craig_trace("timer fired: nothing to do");
     }
 }
 
@@ -220,12 +243,29 @@ i32 search_loop(ThreadData *td){
         if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
         if(td->depth > MIN_HELPER_DEPTH) resume_helpers(td->depth, td->avg_eval); // Run Search
         td->found_eval[td->depth] = search_tree(td);
+        if(td->pv_array[0] == NO_MOVE){
+            // When the opponent has a forced mate every root move clamps
+            // to the fail-hard bound and the pv stays empty, which starves
+            // best_move_found and makes the search unstoppable. Any legal
+            // move serves as the answer in a lost position.
+            Move fallback[MAX_MOVES];
+            if(generateLegalMoves(&td->pos, fallback) > 0){
+                td->pv_array[0] = fallback[0];
+                craig_trace("depth %u empty pv, using fallback move", td->depth);
+            }
+        }
         td->found_move[td->depth] = td->pv_array[0];
-        u8 updated = update_global_pv(td->depth, td->pv_array, td->found_eval[td->depth], td->stats);
+        u8 updated = update_global_pv(td->depth, td->pv_array, td->found_eval[td->depth], td->stats, td->search_gen);
+
+        craig_trace("depth %u done eval=%d updated=%d elapsed=%u rec=%u run=%d", td->depth, td->found_eval[td->depth], updated, (u32)(millis() - start_time), (u32)search_time, (i32)run_get_best_move);
 
         update_search_time(td, updated);
 
-        if(can_shorten && updated && ((u32)(millis() - start_time) >= (search_time) / 2) ){ // If over 50% of the time has elapsed we stop the search
+        // Gate on best_move_found rather than this depth's update: a search
+        // whose updates are rejected must still stop once the budget is
+        // half spent instead of running until the hard timer or later
+        if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= (search_time) / 2)
+            && try_finalize_search()){ // If over 50% of the time has elapsed we stop the search
             stopTimerThread();
             run_get_best_move = FALSE;
             print_best_move = TRUE;
@@ -235,7 +275,7 @@ i32 search_loop(ThreadData *td){
     }
     stop_helpers();
 
-    if(run_get_best_move && td->depth > search_depth && print_on_depth){ // Print best move in the case we reached max depth
+    if(run_get_best_move && td->depth > search_depth && print_on_depth && try_finalize_search()){ // Print best move in the case we reached max depth
         print_on_depth = FALSE;
         print_best_move = TRUE;
     }

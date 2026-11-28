@@ -3,7 +3,7 @@
 ##
 
 W_CC = gcc
-SRC  = $(wildcard *.c bitboard/*.c tests/*.c)
+SRC  = $(wildcard *.c bitboard/*.c tests/*.c nnue/*.c)
 EXE  = craig
 
 ##
@@ -63,3 +63,4 @@ clean:
 	del /F /Q *.exe *.wd.o *.wr.o *.wp.o
 	del /F /Q .\bitboard\*.wd.o .\bitboard\*.wr.o .\bitboard\*.wp.o
 	del /F /Q .\tests\*.wd.o .\tests\*.wr.o .\tests\*.wp.o
+	del /F /Q .\nnue\*.wd.o .\nnue\*.wr.o .\nnue\*.wp.o

@@ -11,6 +11,7 @@
 #include "../evaluator.h"
 #include "../hash.h"
 #include "../util.h"
+#include "../nnue/nnue.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -128,6 +129,8 @@ Position fen_to_position(char* FEN) {
     pos.material_eval = eval_material(&pos);
 
     pos.hash = hashPosition(&pos);
+
+    nnue_refresh(&pos);
 
     return pos;
 }

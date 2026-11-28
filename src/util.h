@@ -31,6 +31,11 @@ void printPVInfo(SearchData data);
 
 u64 millis();
 
+// Appends a timestamped line to the file named by the CRAIG_TRACE
+// environment variable (plus the pid), no-op when unset. Diagnostic
+// aid for timing issues that only appear under match conditions.
+void craig_trace(const char* fmt, ...);
+
 static inline i32 getlsb(uint64_t bb) {
     return __builtin_ctzll(bb);
 }

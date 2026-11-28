@@ -6,6 +6,7 @@
 #include "evaluator.h"
 #include "util.h"
 #include "hash.h"
+#include "nnue/nnue.h"
 
 u16 generateLegalMoves(Position* position,  Move* moveList){
     i32 size[] = {0};
@@ -248,6 +249,8 @@ void _make_move(Position *pos,  Move move){
     i32 from = GET_FROM(move);
     i32 to   = GET_TO(move);
 
+    nnue_make_move(pos, move); // Reads the pre-move board, keep first
+
     pos->hash = hash_update_turn(pos->hash);
     if(pos->en_passant) pos->hash = hash_update_enpassant(pos->hash, getlsb(pos->en_passant));
     
@@ -437,6 +440,16 @@ void _make_move(Position *pos,  Move move){
         fflush(stdout);
     }
 
+    if(!nnue_verify(pos)){
+        printf("Incremental NNUE accumulator does not match refreshed accumulator after make move!\n");
+        printPosition(*pos, TRUE);
+        printf("From move: ");
+        printMove(move);
+        printf(".\r\n");
+        fflush(stdout);
+        while(1);
+    }
+
     u64 actualHash = hashPosition(pos);
     if(pos->hash != actualHash){
         printf("Incremental hash does not match correct hash after make move!\n");
@@ -464,6 +477,9 @@ void unmake_move(ThreadData *td, Move move){
     i32 turn = pos->flags & WHITE_TURN;
     i32 from = GET_FROM(move);
     i32 to   = GET_TO(move);
+
+    // Reads the moved piece from the still-unrestored board, keep first
+    nnue_unmake_move(pos, move, undo.captured, !turn);
 
     pos->attack_mask[0] = undo.attack_mask[0];
     pos->attack_mask[1] = undo.attack_mask[1]; 

@@ -21,6 +21,12 @@ static ThreadData global_td;
 // PV Search Data
 static SearchData global_sd;
 
+// Bumped on every position change. A search thread that outlives its
+// position (stopped mid-iteration, still unwinding) carries the old
+// generation, so its final pv update is rejected instead of poisoning
+// the freshly reset data of the next search.
+static u64 search_generation = 0; // Guarded by mutex_global_PV
+
 static pthread_mutex_t mutex_global_td = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t mutex_global_PV = PTHREAD_MUTEX_INITIALIZER;
 
@@ -72,18 +78,35 @@ static void reset_global_pv_data(){
     global_sd.depth = 0;
     global_sd.best_move = NO_MOVE;
     global_sd.eval = 0;
+    search_generation++;
     pthread_mutex_unlock(&mutex_global_PV);
 
+}
+
+/*
+ * Returns the current search generation, taken by search threads at
+ * startup and checked when they submit results
+ */
+u64 get_search_generation(){
+    pthread_mutex_lock(&mutex_global_PV);
+    u64 gen = search_generation;
+    pthread_mutex_unlock(&mutex_global_PV);
+    return gen;
 }
 
 /*
  * Checks and sees if the Global PV can be updated, and if it can it updates it
  * Returns true if an update happen, false if an update did not happen
  */
-u8 update_global_pv(u32 depth, Move* pv_array, i32 eval, SearchStats stats){
+u8 update_global_pv(u32 depth, Move* pv_array, i32 eval, SearchStats stats, u64 gen){
     if(pv_array == NULL || pv_array[0] == NO_MOVE) return FALSE;
 
     pthread_mutex_lock(&mutex_global_PV); // Start Crit Section
+
+    if(gen != search_generation){ // Result from a stale search for an old position
+        pthread_mutex_unlock(&mutex_global_PV);
+        return FALSE;
+    }
 
     if(depth <= global_sd.depth){ // If new depth is less or same as current exit
         pthread_mutex_unlock(&mutex_global_PV);

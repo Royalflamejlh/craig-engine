@@ -13,10 +13,8 @@
 #include "movement.h"
 #include "search.h"
 #include "transposition.h"
-
-#ifdef DEBUG
 #include "evaluator.h"
-#endif
+#include "nnue/nnue.h"
 
 static char isNullMove(char* moveStr){
     if(moveStr == NULL || strlen(moveStr) < 4) return 0;
@@ -25,6 +23,8 @@ static char isNullMove(char* moveStr){
     }
     return 1;
 }
+
+static void skipSpaces(char** input);
 
 static char* trimWhitespace(char* str) {
     char* end;
@@ -39,7 +39,58 @@ static char* trimWhitespace(char* str) {
 static void processUCI(void) {
     printf("id name CraigEngine\r\n");
     printf("id author John\r\n");
+    printf("option name EvalFile type string default %s\r\n", NNUE_DEFAULT_FILE);
+    printf("option name UseNNUE type check default true\r\n");
     printf("uciok\r\n");
+}
+
+/*
+ * Handles "setoption name <name> value <value>"
+ */
+static void processSetOption(char* input) {
+    skipSpaces(&input);
+    if(strncmp(input, "name", 4) != 0) return;
+    input += 4;
+    skipSpaces(&input);
+
+    if(strncmp(input, "EvalFile", 8) == 0){
+        input += 8;
+        skipSpaces(&input);
+        if(strncmp(input, "value", 5) != 0) return;
+        input += 5;
+        skipSpaces(&input);
+        if(*input == '\0') return;
+        if(nnue_load(trimWhitespace(input))){
+            // The stored accumulator was built with the old weights
+            ThreadData td = copy_global_td();
+            nnue_refresh(&td.pos);
+            set_global_td(td);
+        } else {
+            printf("info string Failed to load NNUE network from %s\n", input);
+        }
+        fflush(stdout);
+    }
+    else if(strncmp(input, "UseNNUE", 7) == 0){
+        input += 7;
+        skipSpaces(&input);
+        if(strncmp(input, "value", 5) != 0) return;
+        input += 5;
+        skipSpaces(&input);
+        if(strncmp(input, "false", 5) == 0){
+            nnue_active = FALSE;
+            printf("info string NNUE evaluation disabled\n");
+        }
+        else if(nnue_weights_loaded()){
+            // The accumulator was not maintained while NNUE was off
+            nnue_active = TRUE;
+            ThreadData td = copy_global_td();
+            nnue_refresh(&td.pos);
+            set_global_td(td);
+            printf("info string NNUE evaluation enabled\n");
+        }
+        else printf("info string No NNUE network loaded, cannot enable\n");
+        fflush(stdout);
+    }
 }
 
 static void processIsReady(void) {
@@ -230,6 +281,7 @@ static i32 processInput(char* input){
         fflush(stdout);
     }
     else if (strncmp(input, "go", 2) == 0) {
+        craig_trace("go received: %s", input);
         if(run_get_best_move){ // A second go would race the running search
             printf("info string Warning: search already running, ignoring go.\n");
             return 0;
@@ -238,15 +290,26 @@ static i32 processInput(char* input){
         skipSpaces(&input);
         processGoCommand(input);
     }
+    else if (strncmp(input, "setoption", 9) == 0){
+        input += 9;
+        processSetOption(input);
+    }
+    else if (strncmp(input, "eval", 4) == 0){
+        // Not part of UCI: prints the static evaluation, used by the
+        // training tools to cross check the network
+        Position tempPos = copy_global_position();
+        printf("info string eval %d\r\n", eval_position(&tempPos));
+        fflush(stdout);
+    }
     else if (strncmp(input, "stop", 4) == 0){
         #ifdef DEBUG_PRINT
         printf("info string Stopping\n");
         #endif
-        // Only answer with a bestmove if a search was actually running,
-        // a late stop after the timer already printed must not repeat it
+        // Only answer with a bestmove if a search was actually running and
+        // nothing else (timer, soft stop) already claimed the announcement
         u8 was_searching = run_get_best_move;
         stopSearch();
-        if(was_searching) print_best_move = TRUE;
+        if(was_searching && try_finalize_search()) print_best_move = TRUE;
     }
     else if (strncmp(input, "quit", 4) == 0){
         printf("info string Closing Engine\n");
@@ -348,6 +411,7 @@ i32 outputLoop(){
         }
         if(print_best_move){
             Move move = get_global_best_move();
+            craig_trace("printing bestmove %d", move);
             if(move != NO_MOVE) printBestMove(move);
             #ifdef DEBUG
             else printf("NO BEST MOVE FOUND!");

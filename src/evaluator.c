@@ -7,6 +7,7 @@
 #include "bitboard/bbutils.h"
 #include "bitboard/bitboard.h"
 #include "params.h"
+#include "nnue/nnue.h"
 
 /* Returns a material-only based evaluation */
 i32 eval_material(Position* pos){
@@ -391,6 +392,9 @@ i32 eval_position(Position* pos){
 
     // Check for insufficient material
     if(isInsufficient(pos)) return 0;
+
+    // The network replaces the classical evaluation when loaded
+    if(nnue_active) return nnue_evaluate(pos);
 
     // Set up the evaluation data structure
     init_eval_data(pos, &eval_data, WHITE);

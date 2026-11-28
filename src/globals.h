@@ -16,7 +16,9 @@ extern _Atomic volatile i32 print_best_move;
 void init_globals();
 void free_globals();
 
-u8 update_global_pv(u32 depth, Move* pv_array, i32 eval, SearchStats stats);
+u8 update_global_pv(u32 depth, Move* pv_array, i32 eval, SearchStats stats, u64 gen);
+
+u64 get_search_generation();
 
 void set_global_position(Position pos);
 Position copy_global_position();

@@ -111,9 +111,11 @@ i32 startTimerThread(i64 duration_ms) {
 
     if (pthread_create(&timerThread, NULL, timerThreadFunction, args)) {
         free(args);
+        craig_trace("timer pthread_create FAILED");
         perror("info string Failed to create timer thread\n");
         return 1;
     }
+    craig_trace("timer started for %lld ms", (long long)duration_ms);
     #ifdef DEBUG
     printf("info string Timer thread started\n");
     fflush(stdout);
@@ -175,6 +177,8 @@ void *search_thread_entry(void *arg) {
     ThreadData td = {0};
     td.thread_num = thread_num;
     td.is_helper_thread = thread_num >= NUM_MAIN_THREADS;
+    td.search_gen = get_search_generation();
+    td.depth = 1; // Depth 0 is a wasted quiescence-only iteration
     td.pos = global.pos;
     // Bring the game history along, otherwise the search cannot
     // recognize repetitions involving the root or earlier game positions
