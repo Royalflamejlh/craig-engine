@@ -1,7 +1,12 @@
 #include "hash.h"
 #include "util.h"
-#include <time.h>
 #include <stdlib.h>
+
+// A fixed seed gives every run the same keys, so fixed depth searches visit
+// the same nodes. Define __RAND_SEED when building to try other keys.
+#ifndef __RAND_SEED
+#define __RAND_SEED 20240229
+#endif
 
 #ifdef DEBUG
 #include <stdio.h>
@@ -13,12 +18,7 @@ static u64 zobristCastle[4];
 static u64 zobristTurn;
 
 void initZobrist(void) {
-    #ifdef __RAND_SEED
     srand(__RAND_SEED);
-    #else
-    time_t t;
-    srand((unsigned) time(&t));
-    #endif
 
     for (i32 square = 0; square < 64; square++) {
         for (i32 piece = 0; piece < 12; piece++) {
