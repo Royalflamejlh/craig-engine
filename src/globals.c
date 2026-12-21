@@ -138,6 +138,16 @@ Move get_global_best_move() {
 }
 
 /*
+ * Provides a legal move to answer with if the search is stopped before it
+ * finds one. Leaves best_move_found alone, the search has not found it.
+ */
+void seed_global_best_move(Move move) {
+    pthread_mutex_lock(&mutex_global_PV);
+    if(global_sd.best_move == NO_MOVE) global_sd.best_move = move;
+    pthread_mutex_unlock(&mutex_global_PV);
+}
+
+/*
  * Sets the global position to the supplied position
  * and clears the saved information
  */

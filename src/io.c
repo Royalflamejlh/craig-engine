@@ -347,6 +347,7 @@ static i32 processInput(char* input){
         // Only answer with a bestmove if a search was actually running and
         // nothing else (timer, soft stop) already claimed the announcement
         u8 was_searching = run_get_best_move;
+        wait_for_first_move();
         stopSearch();
         if(was_searching && try_finalize_search()) print_best_move = TRUE;
     }
@@ -452,9 +453,10 @@ i32 outputLoop(){
             Move move = get_global_best_move();
             craig_trace("printing bestmove %d", move);
             if(move != NO_MOVE) printBestMove(move);
-            #ifdef DEBUG
-            else printf("NO BEST MOVE FOUND!");
-            #endif
+            else { // Checkmate or stalemate, there is no move to play
+                printf("bestmove (none)\n");
+                fflush(stdout);
+            }
             print_best_move = FALSE;
         }
         usleep(1000); // Poll the print flags without pegging a core

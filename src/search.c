@@ -12,6 +12,9 @@
 #include "types.h"
 #include "util.h"
 #include "params.h"
+#include <unistd.h>
+
+#define FIRST_MOVE_WAIT_MS 50 // Longest a stop waits for the first iteration
 
 #ifdef DEBUG
 #include <stdio.h>
@@ -79,6 +82,15 @@ void start_search(SearchParameters params){
 
     craig_trace("start_search rec=%u max=%u depth=%u shorten=%d", params.rec_time, params.max_time, params.depth, params.can_shorten);
 
+    // With the game already over there is nothing to search, answer right away
+    Move legal[MAX_MOVES];
+    Position pos = copy_global_position();
+    if(generateLegalMoves(&pos, legal) == 0){
+        if(try_finalize_search()) print_best_move = TRUE;
+        return;
+    }
+    seed_global_best_move(legal[0]);
+
     start_search_threads();
 
     if(params.max_time){ // If a time has been set setup the timer (Under a second the timer will not have time to launch)
@@ -99,6 +111,7 @@ void search_timed_out(void){
         #endif
         craig_trace("timer fired: no best move yet, search_time=0");
         search_time = 0;
+        can_shorten = TRUE; // A movetime search would otherwise never stop
     }
     else if(run_get_best_move && try_finalize_search()){
         #ifdef DEBUG_PRINT
@@ -126,6 +139,15 @@ void stopSearch(){
     #ifdef DEBUG_PRINT
     printf("info string Stop search completed, search and timer threads closed\n");
     #endif
+}
+
+/*
+ * Gives a search that was only just started a moment to finish its first
+ * iteration, so that an immediate stop still gets a searched move
+ * Called from the IO Thread
+ */
+void wait_for_first_move(void){
+    for(i32 i = 0; i < FIRST_MOVE_WAIT_MS && search_in_progress() && !best_move_found; i++) usleep(1000);
 }
 
 /**

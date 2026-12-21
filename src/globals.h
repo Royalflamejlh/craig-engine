@@ -27,6 +27,7 @@ void set_global_td(ThreadData td);
 ThreadData copy_global_td();
 
 Move get_global_best_move();
+void seed_global_best_move(Move move);
 
 SearchData get_global_pv_data();
 
