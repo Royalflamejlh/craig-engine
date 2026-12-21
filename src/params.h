@@ -39,6 +39,9 @@ static const i32 MoveRookValue   =   5000;
 static const i32 MoveQueenValue  =  10000;
 static const i32 MoveKingValue   = 100000;
 static const i32 MoveCastleBonus =     30;
+static const i32 HISTORY_MAX       = 16384; // Bound on a history score, must fit in an i16 and stay under the killer bonus
+static const i32 HISTORY_BONUS     =    32; // History bonus is HISTORY_BONUS * depth^2
+static const i32 HISTORY_BONUS_MAX =  2048; // Largest single history update
 
 /**
  * Evaluation Parameters

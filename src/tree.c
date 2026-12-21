@@ -174,6 +174,8 @@ static double calculateEBF(){
 #define CAPTURE_MOVE_BONUS  2000000 // Bonus for move being a capture
 #define KILLER_MOVE_BONUS   1000000 // Bonus for move being killer move
 
+#define MAX_SEARCHED_QUIETS 64 // Most quiet moves per node that get a history penalty
+
 // Mate scores are relative to the root (CHECKMATE_VALUE - ply). The TT is
 // probed from arbitrary plies, so convert mate scores to be relative to the
 // node when storing and back to root-relative when probing, otherwise the
@@ -192,6 +194,10 @@ static inline i32 eval_from_tt(i32 eval, u8 ply){
    return eval;
 }
 
+/*
+ * Lazily evaluates and selects the next move. moveVals also feeds futility
+ * pruning, so history is only added while comparing and never stored in it.
+ */
 u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVals, u32 size, Move ttMove, u32 ply) {
    u32 maxIdx = i;
 
@@ -212,6 +218,7 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
       evalIdx = i+1;
    }
 
+   i32 maxVal = moveVals[i] + getHistoryScore(&td->history, td->pos.flags, moveList[i]);
    for (u32 j = i + 1; j < size; j++) {
       if(moveList[j] == ttMove){ // If the move is in the TT sort immediately
          maxIdx = j;
@@ -229,7 +236,9 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
          evalIdx = j+1;
       }
 
-      if (moveVals[j] > moveVals[maxIdx]) {
+      i32 val = moveVals[j] + getHistoryScore(&td->history, td->pos.flags, moveList[j]);
+      if (val > maxVal) {
+         maxVal = val;
          maxIdx = j;
       }
    }
@@ -597,6 +606,8 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    i32 bestScore = MIN_EVAL;
    u8 exact = FALSE;
    u32 evalIdx = 0; // Used for select sort
+   Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
+   u32 quiet_cnt = 0;
    #ifdef DEBUG
    Position prev_pos = td->pos;
    #endif
@@ -678,7 +689,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       if( score >= beta ) { //Beta cutoff
          store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
-         //storeHistoryMove(pos->flags, moveList[i], depth);
+         storeHistoryMove(&td->history, pos->flags, moveList[i], depth, quiets, quiet_cnt);
 
          #ifdef DEBUG
          //printf("Returning beta cutoff: %d >= %d\n", score, beta);
@@ -691,6 +702,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
          #endif
          return beta;
       }
+      if(!(GET_FLAGS(moveList[i]) & (CAPTURE | PROMOTION)) && quiet_cnt < MAX_SEARCHED_QUIETS) quiets[quiet_cnt++] = moveList[i];
       if( score > alpha ) {  //Improved alpha
          alpha = score;
          exact = TRUE;
@@ -922,6 +934,8 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    #endif
 
    u32 evalIdx = 0;
+   Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
+   u32 quiet_cnt = 0;
    for (u32 i = 0; i < size; i++)  {
       #ifdef DEBUG
       assert(prev_pos.hash == pos->hash);
@@ -979,13 +993,14 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
       if( score >= beta ){ // Beta Cutoff
          store_tt_entry(pos->hash, depth, eval_to_tt(score, ply), CUT_NODE, moveList[i]);
          storeKillerMove(&td->km, ply, moveList[i]);
-         //storeHistoryMove(pos->flags, moveList[i], depth);
+         storeHistoryMove(&td->history, pos->flags, moveList[i], depth, quiets, quiet_cnt);
          #ifdef DEBUG
          debug[ZWS][NODE_BETA_CUT]++;
          //printf("zws fail hard beta cut %d\n", beta);
          #endif
          return beta;   // fail-hard beta-cutoff
       }
+      if(!(GET_FLAGS(moveList[i]) & (CAPTURE | PROMOTION)) && quiet_cnt < MAX_SEARCHED_QUIETS) quiets[quiet_cnt++] = moveList[i];
    }
 
    //printf("zws fail %d\n", beta-1);

@@ -1,7 +1,9 @@
+#include <stdlib.h>
 #include "tree.h"
 #include "types.h"
 #include "tables.h"
-//TODO: Both of these tables need to be modified to support threading.
+#include "params.h"
+#include "util.h"
 
 /*
 * Killer Moves
@@ -25,16 +27,25 @@ u8 isKillerMove(KillerMoves* km, Move move, int ply){ // TODO: Just get all thre
 
 
 /*
-* History Tables
+* History Table
 */
-static u32 historyTable[PLAYER_COUNT][BOARD_SIZE][BOARD_SIZE] = {0};
 
-void storeHistoryMove(char pos_flags, Move move, char depth){
-   if(GET_FLAGS(move) & CAPTURE) return;
-   historyTable[pos_flags & WHITE_TURN][GET_FROM(move)][GET_TO(move)] += 1 << depth;
+// Gravity update: the closer an entry is to the bound the less it moves
+// towards it, so scores stay within +-HISTORY_MAX and old results fade
+static inline void updateHistory(i16* entry, i32 bonus){
+   *entry += bonus - *entry * abs(bonus) / HISTORY_MAX;
 }
 
-u32 getHistoryScore(char pos_flags, Move move){
-   if(GET_FLAGS(move) & CAPTURE) return 0;
-   return historyTable[pos_flags & WHITE_TURN][GET_FROM(move)][GET_TO(move)];
+/*
+* Rewards the quiet move that caused a beta cutoff and penalizes the quiet
+* moves searched before it at the same node
+*/
+void storeHistoryMove(HistoryTable* history, u8 pos_flags, Move move, i32 depth, const Move* searched, u32 searched_cnt){
+   if(GET_FLAGS(move) & (CAPTURE | PROMOTION)) return;
+   i16 (*side)[BOARD_SIZE] = history->table[pos_flags & TURN_MASK];
+   i32 bonus = MIN(HISTORY_BONUS * depth * depth, HISTORY_BONUS_MAX);
+   updateHistory(&side[GET_FROM(move)][GET_TO(move)], bonus);
+   for(u32 i = 0; i < searched_cnt; i++){
+      updateHistory(&side[GET_FROM(searched[i])][GET_TO(searched[i])], -bonus);
+   }
 }

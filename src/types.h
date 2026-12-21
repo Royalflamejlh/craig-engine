@@ -293,6 +293,11 @@ typedef struct{
     u32 kmvIdx;
 } KillerMoves;
 
+// Butterfly history for quiet moves, indexed [side to move][from][to]
+typedef struct{
+    i16 table[PLAYER_COUNT][BOARD_SIZE][BOARD_SIZE];
+} HistoryTable;
+
 typedef struct{
     u32 max_time;
     u32 rec_time;
@@ -313,6 +318,7 @@ typedef struct{
     u64 search_gen; //Generation of the position this search belongs to
     Move pv_array[MAX_DEPTH];
     KillerMoves km;
+    HistoryTable history; // Starts zeroed with the thread, so it lasts for one search
     u32 depth;
     Position pos; 
     HashStack hash_stack;
