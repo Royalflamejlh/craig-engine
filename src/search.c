@@ -37,32 +37,18 @@ u8 try_finalize_search(void){
 }
 
 /*
- * Whether a search still owes a bestmove. run_get_best_move alone is not
- * enough, it stays set after a fixed depth search has answered.
+ * Whether a search is running and still owes a bestmove
  */
 u8 search_in_progress(void){
     return run_get_best_move && !search_finalized;
 }
-_Atomic volatile u8 is_helpers_searching;  // Flag for if helper loop is running
 _Atomic volatile u8 can_shorten;           // Flag for if can leave before timer finishes
 _Atomic volatile u8 print_on_depth;        // Flag for whether or not to print when expected depth is reached
 
 // Search Parameters
-_Atomic volatile u8  helpers_run;
-_Atomic volatile u32 helpers_search_depth;
-_Atomic volatile i32 helper_eval;
-
 _Atomic volatile u32 search_depth;
 _Atomic volatile u32 search_time;
 _Atomic volatile u64 start_time;
-
-
-pthread_mutex_t helper_lock = PTHREAD_MUTEX_INITIALIZER;
-pthread_cond_t helper_cond = PTHREAD_COND_INITIALIZER;
-// Incremented on every resume; helpers wait for a generation they have not
-// processed yet, so a resume sent while a helper was still searching is
-// acted on instead of lost
-static u64 helper_resume_gen = 0; // Guarded by helper_lock
 
 /*
 * Starts the search threads
@@ -159,33 +145,6 @@ void exit_search(){
 }
 
 /*
- * Resumes the helpers at the current depth and eval
- */
-static inline void resume_helpers(i32 depth, i32 eval){
-    pthread_mutex_lock(&helper_lock);
-    helpers_search_depth = depth;
-    helper_eval = eval;
-    helper_resume_gen++;
-    pthread_cond_broadcast(&helper_cond);
-    pthread_mutex_unlock(&helper_lock);
-}
-
-static inline void stop_helpers(){
-    if(!helpers_run) return;
-    helpers_run = FALSE;
-    resume_helpers(0, MAX_DEPTH+1);
-}
-
-// Blocks until a resume newer than last_gen arrives, returns its generation
-static inline u64 helper_wait(u64 last_gen){
-    pthread_mutex_lock(&helper_lock);
-    while (helper_resume_gen == last_gen) pthread_cond_wait(&helper_cond, &helper_lock);
-    u64 gen = helper_resume_gen;
-    pthread_mutex_unlock(&helper_lock);
-    return gen;
-}
-
-/*
  * Function to update the search time for the search loop
  */
 static void update_search_time(ThreadData *td, u8 updated){
@@ -230,22 +189,20 @@ static void update_search_time(ThreadData *td, u8 updated){
     }
 }
 
+/*
+ * Lazy SMP helper: deepens on its own copy of the position and contributes
+ * only through the shared transposition table. It never touches the global
+ * PV, the clock or the bestmove, and leaves through exit_search on a stop.
+ */
 i32 helper_loop(ThreadData *td){
     #ifdef DEBUG_PRINT
     printf("info string entered helper thread, number is %d\n", td->thread_num);
     #endif
-    helpers_run = TRUE;
-    pthread_mutex_lock(&helper_lock);
-    u64 gen = helper_resume_gen;
-    pthread_mutex_unlock(&helper_lock);
-    gen = helper_wait(gen);
-    while(helpers_run){
-        // Recompute every round, the old code latched the first depth and
-        // re-searched it forever
-        u32 helper_depth = helpers_search_depth + (td->thread_num % 3);
-        if(helper_depth > search_depth) break;
-        helper_search_tree(td, helper_depth, helper_eval);
-        gen = helper_wait(gen);
+    td->depth += td->thread_num % 2; // Spread the helpers over two depths
+    while(run_get_best_move && td->depth <= search_depth){
+        if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
+        td->found_eval[td->depth] = search_tree(td);
+        td->depth++;
     }
     return 0;
 }
@@ -267,8 +224,9 @@ i32 search_loop(ThreadData *td){
 
     while(run_get_best_move && td->depth <= search_depth){
         if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
-        if(td->depth > MIN_HELPER_DEPTH) resume_helpers(td->depth, td->avg_eval); // Run Search
-        td->found_eval[td->depth] = search_tree(td);
+        u64 helper_start = get_helper_nodes();
+        td->found_eval[td->depth] = search_tree(td); // Run Search
+        td->stats.node_count += get_helper_nodes() - helper_start;
         if(abs(td->found_eval[td->depth]) > CHECKMATE_VALUE && best_move_found){
             // A saturated search bound is not a mate score. Keep the
             // result from the last completed iteration.
@@ -306,10 +264,10 @@ i32 search_loop(ThreadData *td){
         }
         td->depth++;
     }
-    stop_helpers();
 
     if(run_get_best_move && td->depth > search_depth && print_on_depth && try_finalize_search()){ // Print best move in the case we reached max depth
         print_on_depth = FALSE;
+        run_get_best_move = FALSE; // Stops the helpers
         print_best_move = TRUE;
     }
     #ifdef DEBUG_PRINT

@@ -7,6 +7,7 @@
 #include "tree.h"
 
 #include "search.h"
+#include "threads.h"
 #include "movement.h"
 #include "types.h"
 #include "util.h"
@@ -495,7 +496,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    Position *pos = &td->pos;
    if(!run_get_best_move) exit_search();
 
-   td->stats.node_count++;
+   count_node(td);
    #ifdef DEBUG
    debug[PVS][NODE_COUNT]++;
    #endif
@@ -846,7 +847,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    // alpha == beta - 1
    // this is either a cut- or all-node
 
-   td->stats.node_count++;
+   count_node(td);
    #ifdef DEBUG
    debug[ZWS][NODE_COUNT]++;
    #endif
@@ -1018,7 +1019,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    Position *pos = &td->pos;
    if(!run_get_best_move) exit_search();
-   td->stats.node_count++;
+   count_node(td);
    #ifdef DEBUG
    debug[QS][NODE_COUNT]++;
    //printf("Pos->Eval in q search: %d\n", pos->eval);

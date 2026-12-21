@@ -64,6 +64,7 @@ static void processUCI(void) {
     printf("option name EvalFile type string default %s\r\n", NNUE_DEFAULT_FILE);
     printf("option name UseNNUE type check default true\r\n");
     printf("option name Hash type spin default %d min 1 max %d\r\n", TT_DEFAULT_MB, TT_MAX_MB);
+    printf("option name Threads type spin default 1 min 1 max %d\r\n", MAX_THREADS);
     printf("uciok\r\n");
 }
 
@@ -128,6 +129,11 @@ static void processSetOption(char* input) {
                 if(init_tt(size_mb)) printf("info string Keeping the previous table\n");
             }
         }
+        fflush(stdout);
+    }
+    else if(strncmp(input, "Threads", 7) == 0){
+        i32 count;
+        if(parseSpinValue(input + 7, "Threads", 1, MAX_THREADS, &count)) set_thread_count(count);
         fflush(stdout);
     }
 }
@@ -283,6 +289,7 @@ static i32 processInput(char* input){
             // Entries (and their stored mate distances) from the previous
             // game are stale; there is no aging so clear the table
             stopSearch();
+            join_search_threads();
             tt_clear();
             return 0;
         }

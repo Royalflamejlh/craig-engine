@@ -16,7 +16,11 @@
 #include <unistd.h>
 #include <errno.h>
 
-static pthread_t search_threads[NUM_THREADS];
+// Thread 0 is the main search thread, the rest are helpers
+static pthread_t search_threads[MAX_THREADS];
+static i32 thread_count = 1;    // Threads option, only used by the IO thread
+static i32 threads_started = 0; // Threads of the last search still to be joined
+HelperNodes helper_nodes[MAX_THREADS];
 
 // Global variable to control the timer thread
 pthread_mutex_t timer_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -176,7 +180,7 @@ void *search_thread_entry(void *arg) {
     ThreadData global = copy_global_td();
     ThreadData td = {0};
     td.thread_num = thread_num;
-    td.is_helper_thread = thread_num >= NUM_MAIN_THREADS;
+    td.is_helper_thread = thread_num != 0;
     td.search_gen = get_search_generation();
     td.depth = 1; // Depth 0 is a wasted quiescence-only iteration
     td.pos = global.pos;
@@ -193,18 +197,33 @@ void *search_thread_entry(void *arg) {
     return NULL;
 }
 
-static u8 search_threads_started = FALSE;
+/*
+ * Sets the number of search threads, takes effect on the next search
+ */
+void set_thread_count(i32 count){
+    thread_count = count;
+}
+
+/*
+ * Total nodes searched by the helpers so far in this search
+ */
+u64 get_helper_nodes(void){
+    u64 total = 0;
+    for (i32 i = 1; i < MAX_THREADS; i++) {
+        total += atomic_load_explicit(&helper_nodes[i].nodes, memory_order_relaxed);
+    }
+    return total;
+}
 
 /*
  * Reaps the search threads of the previous search. They exit shortly after
  * run_get_best_move goes false; without the join every go leaked a thread.
  */
 void join_search_threads(){
-    if(!search_threads_started) return;
-    for (i32 i = 0; i < NUM_THREADS; i++) {
+    for (i32 i = 0; i < threads_started; i++) {
         pthread_join(search_threads[i], NULL);
     }
-    search_threads_started = FALSE;
+    threads_started = 0;
 }
 
 void start_search_threads(){
@@ -212,15 +231,20 @@ void start_search_threads(){
     printf("info string starting search threads\n");
     #endif
     run_get_best_move = TRUE;
-    for (i32 i = 0; i < NUM_THREADS; i++) {
+    for (i32 i = 0; i < MAX_THREADS; i++) helper_nodes[i].nodes = 0;
+    for (i32 i = 0; i < thread_count; i++) {
         u32* thread_num = malloc(sizeof(u32));
         if(!thread_num){
             printf("info string Warning: failed to allocate memory in start search threads.\n");
             return;
         }
         *thread_num = i;
-        pthread_create(&search_threads[i], NULL, search_thread_entry, thread_num);
-        search_threads_started = TRUE;
+        if(pthread_create(&search_threads[i], NULL, search_thread_entry, thread_num)){
+            printf("info string Warning: failed to create search thread %d.\n", i);
+            free(thread_num);
+            return; // Search with the threads that did start
+        }
+        threads_started++;
     }
 }
 
