@@ -557,7 +557,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
                }
                break;
             case ALL_NODE: // Upper bound
-               if (tt_eval < alpha){
+               if (tt_eval <= alpha){
                   #ifdef DEBUG
                   debug[PVS][NODE_TT_ALPHA_RET]++;
                   #endif
@@ -769,7 +769,7 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
                }
                break;
             case ALL_NODE: // Upper bound
-               if (tt_eval < alpha){
+               if (tt_eval <= alpha){
                   return alpha;
                }
                break;
@@ -887,7 +887,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
                }
                break;
             case ALL_NODE:
-               if (tt_eval < beta-1){
+               if (tt_eval <= beta-1){
                   #ifdef DEBUG
                   debug[ZWS][NODE_TT_ALPHA_RET]++;
                   #endif
@@ -1007,6 +1007,10 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    #ifdef DEBUG
    debug[ZWS][NODE_ALPHA_RET]++;
    #endif
+   // ALL Node (upper bound). Every searched move failed low and pruned moves
+   // were assumed to, so beta-1 is the tightest bound that covers them all.
+   // No move was proven best, keep the one already known for this position.
+   store_tt_entry(pos->hash, depth, eval_to_tt(beta-1, ply), ALL_NODE, ttMove);
    return beta-1; // fail-hard, return alpha
 }
 
