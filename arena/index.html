@@ -1,0 +1,89 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Craig Chess · Match room</title><style>
+*{box-sizing:border-box}body{margin:0;background:#141b19;color:#e6ece6;font:16px system-ui,sans-serif}header{border-bottom:1px solid #37423d;padding:16px 5vw;display:flex;align-items:center;gap:12px;font-weight:650}header b{border-radius:8px;background:#c6deb9;color:#203324;font:28px Georgia;padding:0 8px}header span{color:#a5b5ab;font-weight:400}main{max-width:1050px;margin:24px auto;padding:0 22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(265px,320px);gap:22px}h1{font:500 32px Georgia;margin:0 0 20px}h2{font-size:17px;margin:0 0 14px}.panel{padding:22px;background:#202925;border:1px solid #35433b;border-radius:12px;margin-bottom:14px}label{display:block;color:#bdc9c1;font-size:14px;margin:14px 0 5px}select,button{width:100%;padding:10px;border-radius:6px;font:inherit;color:inherit;background:#18201c;border:1px solid #566259}button{background:#c3dda8;color:#172519;border:0;font-weight:650;cursor:pointer;margin-top:16px}button:disabled{opacity:.6}.player{display:flex;align-items:center;justify-content:space-between;padding:9px 2px;font-size:20px;font-weight:600}.player small{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#9faea4;margin-left:10px}.clock{font:24px ui-monospace,monospace;background:#2b3730;padding:5px 12px;border-radius:5px}#board{aspect-ratio:1}#board svg{width:100%;display:block;border-radius:6px}#status{color:#c3dda8;margin:0 0 12px}#moves{max-height:180px;overflow:auto;font-variant-numeric:tabular-nums}.row{display:grid;grid-template-columns:38px 1fr 1fr;padding:5px}.row:nth-child(odd){background:#29342d}.row span:first-child{color:#a3ada5}.check{display:flex;align-items:center;gap:7px}.check input{accent-color:#b8d7a2}@media(max-width:740px){main{grid-template-columns:1fr;margin:12px auto;padding:0 12px;gap:10px}}
+input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%;border:1px solid #566259;border-radius:5px;background:#18201c;color:inherit;padding:8px;font:inherit}details{margin:14px 0}summary{cursor:pointer}.tools{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.tools button,.row button{width:auto;margin:0;background:#314037;color:inherit;font-size:14px}.row button{text-align:left;padding:3px}.row button[aria-current=true]{background:#c3dda8;color:#172519}output{display:block;margin:7px 0;color:#bdc9c1}
+</style><header><b aria-hidden="true">♞</b> Craig Chess <span>/ Match room</span></header><main><section aria-label="Live game"><div class="player"><div><span id="black">Luke</span><small>Black</small></div><span class="clock" id="bc">3:00</span></div><div id="board" aria-label="Chessboard from White’s perspective"></div><div class="player"><div><span id="white">Craig</span><small>White</small></div><span class="clock" id="wc">3:00</span></div><div class="tools"><button id="first">First</button><button id="prev">Previous</button><button id="next">Next</button><button id="live">Live</button></div><output id="position"></output><div class="tools"><button id="fen">Copy FEN</button><button id="pgn">Copy PGN</button><output id="notice" role="status"></output></div></section><aside><div class="panel"><h1>Match room</h1><p id="status" role="status">Connecting…</p><form><label for="side">White pieces</label><select id="side"><option>Craig</option><option>Luke</option></select><label for="time">Time control</label><select id="time"><option value="1+0">Bullet · 1 min</option><option value="3+2" selected>Blitz · 3 min + 2 sec</option><option value="5+0">Blitz · 5 min</option><option value="10+5">Rapid · 10 min + 5 sec</option><option value="custom">Custom</option></select><div id="custom" hidden><label for="seconds">Starting seconds per side</label><input id="seconds" type="number" min="1" max="86400" value="180" required><label for="inc">Increment per move (seconds)</label><input id="inc" type="number" step="any" min="0" max="3600" value="2" required></div><details><summary>Engine settings</summary><div id="engines"></div></details><label class="check"><input id="draw" type="checkbox" checked> Claim repetition and 50-move draws</label><button id="action" disabled>Start game</button></form></div><div class="panel"><h2>Moves</h2><div id="moves">Waiting for the first move.</div></div></aside></main><script>
+const el=id=>document.getElementById(id);
+let state, cursor=null, revision=0, busy=false, savedKey='', lastSvg='', initialized=false;
+const form=document.querySelector('form');
+function settings(profiles){
+ for(const [name,profile] of Object.entries(profiles)){
+  const group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=name;group.append(legend);
+  for(const [key,label] of Object.entries({path:'Executable path',args:'Command-line arguments',options:'UCI options (JSON)'})){
+   const tag=document.createElement('label'),input=document.createElement(key==='options'?'textarea':'input');
+   tag.textContent=label;input.id=name+key;input.value=key==='options'?JSON.stringify(profile[key]):profile[key];tag.append(input);group.append(tag)
+  }el('engines').append(group)
+ }
+}
+async function post(action,body){
+ const response=await fetch('/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(!response.ok)throw Error('Request failed. Check the engine settings and time control.');
+ return response.json()
+}
+function showBoard(svg){if(lastSvg!==svg){el('board').innerHTML=svg;lastSvg=svg}}
+async function selectPly(ply){
+ const token=++revision;cursor=ply;display();
+ if(cursor!==null){
+  try{const r=await post('review',{id:state.id,ply});if(token===revision)showBoard(r.svg)}
+  catch(e){el('notice').textContent=e.message}
+ }
+}
+function display(){
+ const s=state,n=s.moves.length,ply=cursor??n;
+ if(cursor===null)showBoard(s.svg);
+ el('position').textContent=(cursor===null?'Live':'Review')+' · Ply '+ply+' of '+n;
+ el('first').disabled=el('prev').disabled=ply===0;el('next').disabled=ply===n;el('live').disabled=cursor===null;
+ const key=s.id+'/'+n+'/'+cursor;
+ if(key!==savedKey){
+  const list=el('moves');list.replaceChildren();
+  for(let i=0;i<n;i+=2){
+   const row=document.createElement('div');row.className='row';
+   const label=document.createElement('span');label.textContent=(1+i/2)+'.';row.append(label);
+   for(let j=i;j<Math.min(i+2,n);j++){
+    const btn=document.createElement('button');btn.textContent=s.moves[j];btn.setAttribute('aria-current',j+1===ply);
+    btn.onclick=()=>selectPly(j+1);row.append(btn)
+   }list.append(row)
+  }
+  if(!n)list.textContent='Waiting for the first move.';
+  if(cursor===null)list.scrollTop=list.scrollHeight;savedKey=key
+ }
+}
+function render(s){
+ if(state?.id!==s.id){cursor=null;revision++}
+ state=s;
+ if(!initialized){settings(s.profiles);initialized=true}
+ el('white').textContent=s.players[0];el('black').textContent=s.players[1];
+ const format=n=>Math.floor(Math.ceil(n)/60)+':'+String(Math.ceil(n)%60).padStart(2,'0');
+ el('wc').textContent=format(s.clocks[0]);el('bc').textContent=format(s.clocks[1]);
+ el('status').textContent=s.status;el('action').textContent=s.running?'Stop game':'Start game';
+ for(const input of form.querySelectorAll('input,select,textarea'))input.disabled=s.running||((input.id==='seconds'||input.id==='inc')&&el('time').value!=='custom');
+ el('action').disabled=busy;display()
+}
+el('time').onchange=()=>{el('custom').hidden=el('time').value!=='custom';if(state)render(state)};
+el('first').onclick=()=>selectPly(0);el('prev').onclick=()=>selectPly((cursor??state.moves.length)-1);
+el('next').onclick=()=>selectPly(cursor+1);el('live').onclick=()=>selectPly(null);
+async function copy(kind){
+ try{const text=kind==='fen'?state.positions[cursor??state.moves.length]:(await post('pgn',{})).pgn;
+ await navigator.clipboard.writeText(text);el('notice').textContent=kind.toUpperCase()+' copied'}
+ catch(e){el('notice').textContent=e.message}
+}
+el('fen').onclick=()=>copy('fen');el('pgn').onclick=()=>copy('pgn');
+async function poll(){
+ const token=version;
+ if(!busy){try{const s=await (await fetch('/state')).json();if(token===version&&!busy)render(s)}catch{el('status').textContent='Match server disconnected'}}
+ setTimeout(poll,350)
+}
+let version=0;
+form.onsubmit=async e=>{
+ e.preventDefault();busy=true;version++;el('action').disabled=true;el('notice').textContent='';
+ try{
+  let s;
+  if(state.running)s=await post('stop',{});
+  else{
+   const profiles={};
+   for(const name of ['Craig','Luke'])profiles[name]={path:el(name+'path').value,args:el(name+'args').value,options:JSON.parse(el(name+'options').value||'{}')};
+   s=await post('start',{profiles,white:el('side').value,clock:el('time').value,seconds:Number(el('seconds').value),increment:Number(el('inc').value),draws:el('draw').checked})
+  }render(s)
+ }catch(err){el('notice').textContent=err.message}finally{busy=false;el('action').disabled=false}
+};poll()
+</script></html>
