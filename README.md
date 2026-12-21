@@ -72,7 +72,7 @@ FEN="r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 python3 trainer/train_nnue.py check --net data/net512.nnue --fen "$FEN"
 (echo "position fen $FEN"; echo eval; sleep 1; echo quit) | data/craig-512.engine | grep "string eval"
 
-# 6. Match test: an SPRT that uses every core. There must be no craig.nnue in the
+# 6. Match test: an SPRT on the performance cores. There must be no craig.nnue in the
 #    repository root, both engines would try to load it.
 python3 test.py data/craig-512.engine data/craig-256.engine
 ```
@@ -94,6 +94,33 @@ Limits to know about:
 - Duplicate positions are not removed.
 - The last 1% of each shard is held out for validation, so games are not split between
   training and validation (except one per shard at the boundary).
+
+## Testing
+`test.py` needs Python 3.8+ with `python-chess`. The first match downloads the opening
+book and builds [fastchess](https://github.com/Disservin/fastchess) in `test/`, which git
+ignores; `--test-dir` uses an existing copy.
+```
+# SPRT (0 to 5 Elo) at 8+0.08, one game per performance core
+python3 test.py new.engine old.engine
+
+# A fixed number of games. --hash gives both engines the same hash size, releases
+# before the 64 MB default used less.
+python3 test.py match new.engine old.engine --games 200 --hash 64
+
+# Against Stockfish limited to an Elo rating
+python3 test.py match new.engine stockfish --elo 2000 --games 100
+
+# Against an engine that ends lines with extra carriage returns, which fastchess
+# would otherwise report as illegal moves
+python3 test.py match new.engine ../LukeChessAwesome/Chessbot/chess --strip-cr --games 100
+
+# Puzzles: the first engine is the baseline. --time is for strength, --depth is repeatable.
+python3 test.py puzzles puzzles/WAC.epd old.engine new.engine --time 0.5
+python3 test.py puzzles puzzles/WAC.epd old.engine new.engine --depth 8
+```
+Games are saved in `test/results/`. The summary counts time losses, illegal moves,
+disconnects and stalls for each engine: check these before trusting a score. Repeat an
+opening order with `--seed`. `python3 test.py match --help` lists all options.
 
 ## Acknowledgements
 Shout out to the [Chess Programming WIKI](https://chessprogramming.org/)
