@@ -12,6 +12,7 @@
 #include "globals.h"
 #include "movement.h"
 #include "search.h"
+#include "threads.h"
 #include "transposition.h"
 #include "evaluator.h"
 #include "nnue/nnue.h"
@@ -25,6 +26,27 @@ static char isNullMove(char* moveStr){
 }
 
 static void skipSpaces(char** input);
+
+/*
+ * Parses the "value <n>" part of a spin option, returns FALSE and leaves out
+ * untouched when it is missing, not a number or out of range
+ */
+static u8 parseSpinValue(char* input, const char* name, long min, long max, i32* out) {
+    skipSpaces(&input);
+    if(strncmp(input, "value", 5) == 0){
+        input += 5;
+        char* end;
+        long value = strtol(input, &end, 10); // Saturates on overflow
+        u8 parsed = end != input;
+        skipSpaces(&end);
+        if(parsed && *end == '\0' && value >= min && value <= max){
+            *out = (i32)value;
+            return TRUE;
+        }
+    }
+    printf("info string Invalid value for %s, expected %ld to %ld\n", name, min, max);
+    return FALSE;
+}
 
 static char* trimWhitespace(char* str) {
     char* end;
@@ -41,6 +63,7 @@ static void processUCI(void) {
     printf("id author John\r\n");
     printf("option name EvalFile type string default %s\r\n", NNUE_DEFAULT_FILE);
     printf("option name UseNNUE type check default true\r\n");
+    printf("option name Hash type spin default %d min 1 max %d\r\n", TT_DEFAULT_MB, TT_MAX_MB);
     printf("uciok\r\n");
 }
 
@@ -89,6 +112,22 @@ static void processSetOption(char* input) {
             printf("info string NNUE evaluation enabled\n");
         }
         else printf("info string No NNUE network loaded, cannot enable\n");
+        fflush(stdout);
+    }
+    else if(strncmp(input, "Hash", 4) == 0){
+        i32 size_mb;
+        if(parseSpinValue(input + 4, "Hash", 1, TT_MAX_MB, &size_mb)){
+            if(search_in_progress()){
+                printf("info string Warning: search running, ignoring Hash.\n");
+            }
+            else {
+                // A finished search may still be unwinding, wait for it to
+                // let go of the table
+                stopSearch();
+                join_search_threads();
+                if(init_tt(size_mb)) printf("info string Keeping the previous table\n");
+            }
+        }
         fflush(stdout);
     }
 }

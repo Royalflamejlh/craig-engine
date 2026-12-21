@@ -32,6 +32,14 @@ static _Atomic volatile u8 search_finalized = TRUE;
 u8 try_finalize_search(void){
     return !atomic_exchange(&search_finalized, TRUE);
 }
+
+/*
+ * Whether a search still owes a bestmove. run_get_best_move alone is not
+ * enough, it stays set after a fixed depth search has answered.
+ */
+u8 search_in_progress(void){
+    return run_get_best_move && !search_finalized;
+}
 _Atomic volatile u8 is_helpers_searching;  // Flag for if helper loop is running
 _Atomic volatile u8 can_shorten;           // Flag for if can leave before timer finishes
 _Atomic volatile u8 print_on_depth;        // Flag for whether or not to print when expected depth is reached

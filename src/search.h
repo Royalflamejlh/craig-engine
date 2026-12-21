@@ -7,3 +7,4 @@ void search_timed_out(void);
 void stopSearch(void);
 void exit_search();
 u8 try_finalize_search(void);
+u8 search_in_progress(void);

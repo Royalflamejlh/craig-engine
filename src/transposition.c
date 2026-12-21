@@ -12,33 +12,39 @@
 TTEntry* table = NULL;
 u64 key_mask = 0;
 
+/*
+ * (Re)allocates the table, rounding down to a power of two. Must not be called
+ * while a search is running. On failure the previous table, if any, is kept.
+ */
 i32 init_tt(i32 size_mb){
     const uint64_t MB = 1ull << 20;
-    if(table) tt_free();
+    TTEntry* new_table = NULL;
 
     // Calculate the table size that is less than or equal to the requested size in MB
     u64 table_size = 1;
     while ((table_size) * sizeof(TTEntry) <= size_mb * MB / 2) table_size = table_size << 1;
-    key_mask = table_size - 1;
 
     // On linux systems we want to specify the page for better perfomance
 #if defined(__linux__) && !defined(__ANDROID__)
     if(size_mb >= 2){
         // aligned_alloc requires the size to be a multiple of the alignment
         u64 alloc_size = (table_size * sizeof(TTEntry) + (2 * MB - 1)) & ~(2 * MB - 1);
-        table = aligned_alloc(2 * MB, alloc_size);
-        if(table) madvise(table, alloc_size, MADV_HUGEPAGE);
+        new_table = aligned_alloc(2 * MB, alloc_size);
+        if(new_table) madvise(new_table, alloc_size, MADV_HUGEPAGE);
     }
-    else table = (TTEntry*)calloc(table_size, sizeof(TTEntry));
+    else new_table = (TTEntry*)calloc(table_size, sizeof(TTEntry));
 #else
-    table = (TTEntry*)calloc(table_size, sizeof(TTEntry));
+    new_table = (TTEntry*)calloc(table_size, sizeof(TTEntry));
 #endif
     
-    if(!table){
-        printf("info string Failure to allocate Transposition table");
+    if(!new_table){
+        printf("info string Failure to allocate Transposition table\n");
         return -1;
     }
-    
+
+    tt_free();
+    table = new_table;
+    key_mask = table_size - 1;
     tt_clear();
 
     long long tt_size = table_size * sizeof(TTEntry);
@@ -48,6 +54,7 @@ i32 init_tt(i32 size_mb){
 
 i32 tt_free(){
     free(table);
+    table = NULL;
     return 0;
 }
 

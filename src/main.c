@@ -34,7 +34,7 @@ i32 main(i32 argc, char** argv) {
     initZobrist();
 
     // Data generation reuses positions heavily, give it a bigger table
-    if(init_tt(datagen_mode ? 256 : 2)){
+    if(init_tt(datagen_mode ? 256 : TT_DEFAULT_MB)){
         printf("info string Warning failed to create transposition table, exiting.\n");
         return -1;
     }
