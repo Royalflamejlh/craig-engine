@@ -36,7 +36,7 @@ typedef union {
 _Static_assert(sizeof(TTEntryData)   == 8, "Size of TTEntryData is not 64 bits");
 _Static_assert(sizeof(TTEntryFields) == 8, "Size of TTEntryFields is not 64 bits");
 
-#define TT_DEFAULT_MB 2     // Table size when the Hash option is not set
+#define TT_DEFAULT_MB 64    // Table size when the Hash option is not set
 #define TT_MAX_MB     65536
 
 i32 init_tt(i32 size_mb);
