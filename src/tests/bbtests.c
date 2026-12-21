@@ -204,7 +204,8 @@ i32 testBB(void) {
         Move ms_move_list[MAX_MOVES] = {0};
         i32 ms_move_vals[MAX_MOVES] = {0};
         u16 ms_moves = generateLegalMoves(&ms_pos, ms_move_list);
-        eval_movelist(&ms_pos, ms_move_list, ms_move_vals, ms_moves);
+        i32 ms_see_vals[MAX_MOVES] = {0};
+        eval_movelist(&ms_pos, ms_move_list, ms_move_vals, ms_see_vals, ms_moves);
 
         i32 max = INT32_MIN;
         i32 max_idx = 0;

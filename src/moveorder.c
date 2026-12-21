@@ -105,10 +105,16 @@ i32 eval_move(Move move, Position* pos){
 /*
  * Evaluates a list of moves
  * Used in the q-search.
+ *
+ * seeVals receives the plain SEE of normal captures and 0 for every other
+ * move. En passant and promotion captures are left at 0 on purpose: a pawn
+ * is the attacker, so they never lose material, and see() does not model the
+ * promoted piece or the file opened by en passant.
  */
-void eval_movelist(Position* pos, Move* moveList, i32* moveVals, i32 size){
+void eval_movelist(Position* pos, Move* moveList, i32* moveVals, i32* seeVals, i32 size){
     for(i32 i = 0; i < size; i++){
         moveVals[i] = 0;
+        seeVals[i] = 0;
         Move move = moveList[i];
         Square fr_sq = GET_FROM(move);
         Square to_sq = GET_TO(move);
@@ -144,7 +150,8 @@ void eval_movelist(Position* pos, Move* moveList, i32* moveVals, i32 size){
                 moveVals[i] += PST[phase][to_piece_i][to_sq];
                 break;
             case CAPTURE:
-                moveVals[i] += see(pos, to_sq, to_piece_i, fr_sq, fr_piece_i);
+                seeVals[i] = see(pos, to_sq, to_piece_i, fr_sq, fr_piece_i);
+                moveVals[i] += seeVals[i];
                 moveVals[i] += PST[phase][to_piece_i][to_sq];
                 break;
             default:

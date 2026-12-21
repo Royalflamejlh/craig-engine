@@ -1067,7 +1067,20 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
       }
    }
 
-   eval_movelist(pos, moveList, moveVals, size);
+   i32 seeVals[MAX_MOVES];
+   eval_movelist(pos, moveList, moveVals, seeVals, size);
+
+   // SEE Pruning (Drop captures that lose material, all evasions are kept)
+   if(!(pos->flags & IN_CHECK)){
+      i32 kept = 0;
+      for(i32 i = 0; i < size; i++){
+         if(seeVals[i] < 0) continue;
+         moveList[kept] = moveList[i];
+         moveVals[kept] = moveVals[i];
+         kept++;
+      }
+      size = kept;
+   }
    
    #ifdef DEBUG
    if(size > 0) debug[QS][NODE_LOOP_CHILDREN]++;
