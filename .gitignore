@@ -39,3 +39,7 @@ src/craig-prof.engine
 src/craig-prof.exe
 src/craig.output
 src/gmon.out
+*.d
+__pycache__/
+/chess_bf.engine
+/chess_prev.engine
