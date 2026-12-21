@@ -463,6 +463,23 @@ i32 helper_search_tree(ThreadData *td, u32 depth, i32 eval){
 * Pruning Methods
 */
 
+// Knights, bishops, rooks and queens of one side
+static inline u64 getPieces(const Position *pos, u8 turn){
+   return pos->color[turn] & ~(pos->pawn[turn] | pos->king[turn]);
+}
+
+// Futility pruning and LMR stay off in king and pawn endings. Quiet moves
+// leave the material alone, so the answer is the same before and after one.
+static inline u8 hasPieces(const Position *pos){
+   return (getPieces(pos, 0) | getPieces(pos, 1)) != 0;
+}
+
+// Futility pruning assumes a quiet move stays at or below alpha. In endgames
+// that has to include moves that force a draw, so alpha cannot be negative.
+static inline u8 futilityAllowed(const Position *pos, i32 alpha){
+   return pos->stage != END_GAME || alpha >= 0;
+}
+
 // Null Move Search
 static inline i32 pruneNullMoves(ThreadData *td, i32 beta, i32 depth, i32 ply){
    #ifdef DEBUG
@@ -603,7 +620,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    //Set up prunability
    char prunable = !(pos->flags & IN_CHECK);
    if(abs(beta-1) >= CHECKMATE_VALUE/2) prunable = FALSE;
-   if(pos->stage == END_GAME) prunable = FALSE;
+   if(!hasPieces(pos)) prunable = FALSE;
 
    // Static evaluation for futility pruning, relative to the side to move here.
    // Only computed when some move in this node could be pruned with it
@@ -642,9 +659,9 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       make_move(td, moveList[i]);
       // Update Prunability PVS
       u8 prunable_move = prunable;
-      if(i <= PV_PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH) || pos->stage == END_GAME ) prunable_move = FALSE;
+      if(i <= PV_PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH)) prunable_move = FALSE;
 
-      if( prunable_move && depth == 1 && abs(alpha) < (CHECKMATE_VALUE/2) && abs(beta) < (CHECKMATE_VALUE/2)){ // Futility Pruning
+      if( prunable_move && depth == 1 && futilityAllowed(pos, alpha) && abs(alpha) < (CHECKMATE_VALUE/2) && abs(beta) < (CHECKMATE_VALUE/2)){ // Futility Pruning
          if(static_eval + moveVals[i] < alpha - PV_FUTIL_MARGIN){ 
             unmake_move(td, moveList[i]);
             futil_pruned = TRUE;
@@ -939,17 +956,24 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
    //Set up prunability
    char prunable = !(pos->flags & IN_CHECK);
-   if(pos->stage == END_GAME) prunable = FALSE;
+   if(!hasPieces(pos)) prunable = FALSE;
 
    // Static evaluation relative to the side to move here, only computed
    // when null move pruning or futility pruning could use it
-   u8 can_null  = prunable && !isNull && depth > NULL_PRUNE_R + 1;
-   u8 can_futil = prunable && depth == 1 && size > PRUNE_MOVE_IDX + 1 && abs(beta) < (CHECKMATE_VALUE/2);
+   // Null move pruning assumes that passing is never the best option, which
+   // zugzwang breaks, so the side to move needs a piece besides its pawns
+   u64 pieces = getPieces(pos, pos->flags & TURN_MASK);
+   u8 can_null  = prunable && pieces && !isNull && depth > NULL_PRUNE_R + 1;
+   u8 can_futil = prunable && depth == 1 && futilityAllowed(pos, beta-1) && size > PRUNE_MOVE_IDX + 1 && abs(beta) < (CHECKMATE_VALUE/2);
    i32 static_eval = (can_null || can_futil) ? eval_position(pos) : 0;
 
    //Null move prunin'
    if(can_null && static_eval >= (beta - NMR_MARGIN)){
-      if(pruneNullMoves(td, beta, depth, ply) >= beta){
+      // With a single piece left zugzwang is still likely enough that the
+      // cutoff has to be confirmed by a reduced search that may not pass
+      u8 verify = pos->stage == END_GAME && !(pieces & (pieces - 1));
+      if(pruneNullMoves(td, beta, depth, ply) >= beta &&
+         (!verify || zw_search(td, beta, depth - NULL_PRUNE_R - 1, ply, TRUE) >= beta)){
          #ifdef DEBUG
          debug[ZWS][NODE_PRUNED_NULL]++;
          #endif
@@ -975,7 +999,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
       // Set Move prunability prunability ZWS
       u8 prunable_move = prunable;
-      if(i <= PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH) || pos->stage == END_GAME) prunable_move = FALSE;
+      if(i <= PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH)) prunable_move = FALSE;
 
       if( prunable_move && can_futil ){ // Futility Pruning
          if((static_eval + moveVals[i]) < ((beta-1) - ZW_FUTIL_MARGIN)){ 
