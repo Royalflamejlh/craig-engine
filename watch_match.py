@@ -4,6 +4,7 @@
 Usage: python3 watch_match.py <white_engine> <black_engine> [clock_seconds]
 """
 import os
+import argparse
 import sys
 import chess
 import chess.engine
@@ -30,12 +31,14 @@ def print_board(board, last_move, tag):
 
 
 def main():
-    if len(sys.argv) < 3:
-        print(__doc__.strip())
-        sys.exit(1)
-
-    clock = float(sys.argv[3]) if len(sys.argv) > 3 else 8.0
-    paths = [os.path.abspath(p) for p in (sys.argv[1], sys.argv[2])]
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("white_engine")
+    parser.add_argument("black_engine")
+    parser.add_argument("clock_seconds", type=float, nargs="?", default=8)
+    parser.add_argument("--no-nnue", action="store_true", help="disable UseNNUE on engines that support it")
+    args = parser.parse_args()
+    clock = args.clock_seconds
+    paths = [os.path.abspath(p) for p in (args.white_engine, args.black_engine)]
     names = [p.rsplit("/", 1)[-1] for p in paths]
 
     engines = [chess.engine.SimpleEngine.popen_uci(p) for p in paths]
@@ -47,6 +50,10 @@ def main():
     board = chess.Board()
     print(f"{names[0]} (white) vs {names[1]} (black), {clock:g}s clock per move request")
     try:
+        if args.no_nnue:
+            for engine in engines:
+                if "UseNNUE" in engine.options:
+                    engine.configure({"UseNNUE": False})
         while not board.is_game_over(claim_draw=True):
             idx = 0 if board.turn == chess.WHITE else 1
             result = engines[idx].play(board, limit, info=chess.engine.INFO_SCORE)
