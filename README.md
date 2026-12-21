@@ -122,5 +122,8 @@ Games are saved in `test/results/`. The summary counts time losses, illegal move
 disconnects and stalls for each engine: check these before trusting a score. Repeat an
 opening order with `--seed`. `python3 test.py match --help` lists all options.
 
+`puzzles/WAC.epd` (300 positions) is the easier set, `puzzles/ERET.epd` (111) the harder
+one. The source and license of WAC are in `puzzles/WAC.LICENSE`.
+
 ## Acknowledgements
 Shout out to the [Chess Programming WIKI](https://chessprogramming.org/)
