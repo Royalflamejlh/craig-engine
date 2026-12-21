@@ -574,6 +574,11 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    if(abs(beta-1) >= CHECKMATE_VALUE/2) prunable = FALSE;
    if(pos->stage == END_GAME) prunable = FALSE;
 
+   // Static evaluation for futility pruning, relative to the side to move here.
+   // Only computed when some move in this node could be pruned with it
+   i32 static_eval = 0;
+   if(prunable && depth == 1 && size > PV_PRUNE_MOVE_IDX + 1) static_eval = eval_position(pos);
+
    //Store the list of moves and their evaluations at the start
    #ifdef DEBUG
    //Store the values at the starting time
@@ -606,7 +611,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       if(i <= PV_PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH) || pos->stage == END_GAME ) prunable_move = FALSE;
 
       if( prunable_move && depth == 1 && abs(alpha) < (CHECKMATE_VALUE/2) && abs(beta) < (CHECKMATE_VALUE/2)){ // Futility Pruning
-         if(td->undo_stack.undo[td->undo_stack.idx].material_eval + moveVals[i] < alpha - PV_FUTIL_MARGIN){ 
+         if(static_eval + moveVals[i] < alpha - PV_FUTIL_MARGIN){ 
             unmake_move(td, moveList[i]);
             #ifdef DEBUG
             debug[PVS][NODE_PRUNED_FUTIL]++;
@@ -895,10 +900,14 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    char prunable = !(pos->flags & IN_CHECK);
    if(pos->stage == END_GAME) prunable = FALSE;
 
+   // Static evaluation relative to the side to move here, only computed
+   // when null move pruning or futility pruning could use it
+   u8 can_null  = prunable && !isNull && depth > NULL_PRUNE_R + 1;
+   u8 can_futil = prunable && depth == 1 && size > PRUNE_MOVE_IDX + 1 && abs(beta) < (CHECKMATE_VALUE/2);
+   i32 static_eval = (can_null || can_futil) ? eval_position(pos) : 0;
+
    //Null move prunin'
-   if(prunable && !isNull 
-               && depth > NULL_PRUNE_R + 1 
-               && pos->material_eval >= (beta - NMR_MARGIN)){
+   if(can_null && static_eval >= (beta - NMR_MARGIN)){
       if(pruneNullMoves(td, beta, depth, ply) >= beta){
          #ifdef DEBUG
          debug[ZWS][NODE_PRUNED_NULL]++;
@@ -925,8 +934,8 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
       u8 prunable_move = prunable;
       if(i <= PRUNE_MOVE_IDX || pos->flags & IN_CHECK || (GET_FLAGS(moveList[i]) > DOUBLE_PAWN_PUSH) || pos->stage == END_GAME) prunable_move = FALSE;
 
-      if( prunable_move && depth == 1 && abs(beta) < (CHECKMATE_VALUE/2) ){ // Futility Pruning
-         if((td->undo_stack.undo[td->undo_stack.idx].material_eval + moveVals[i]) < ((beta-1) - ZW_FUTIL_MARGIN)){ 
+      if( prunable_move && can_futil ){ // Futility Pruning
+         if((static_eval + moveVals[i]) < ((beta-1) - ZW_FUTIL_MARGIN)){ 
             unmake_move(td, moveList[i]);
             #ifdef DEBUG
             debug[ZWS][NODE_PRUNED_FUTIL]++;
