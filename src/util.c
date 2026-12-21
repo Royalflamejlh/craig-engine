@@ -80,11 +80,7 @@ void printMove(Move move){
     }
 }
 
-/*
- * Prints the provided move as the best move in the UCI format
- */
-void printBestMove(Move move){
-    char str[6];
+static void formatUciMove(Move move, char str[6]){
     str[0] = (GET_FROM(move) % 8) + 'a';
     str[1] = (GET_FROM(move) / 8) + '1';
     str[2] = (GET_TO(move) % 8) + 'a';
@@ -115,6 +111,14 @@ void printBestMove(Move move){
         default:
             break;
     }
+}
+
+/*
+ * Prints the provided move as the best move in the UCI format
+ */
+void printBestMove(Move move){
+    char str[6];
+    formatUciMove(move, str);
 
     #if defined(_WIN32) || defined(_WIN64)
     printf("bestmove %s\r\n", str);
@@ -503,7 +507,9 @@ void printPV(Move *pv_array, i32 depth) {
     for (i32 i = 0; i < depth; i++) {
         if(pv_array[i] != NO_MOVE){ 
             if(i != 0) printf(" ");
-            printMoveShort(pv_array[i]);
+            char str[6];
+            formatUciMove(pv_array[i], str);
+            printf("%s", str);
         }
     }
 }

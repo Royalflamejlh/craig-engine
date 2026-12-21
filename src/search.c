@@ -59,8 +59,10 @@ static u64 helper_resume_gen = 0; // Guarded by helper_lock
 * Called from the IO Thread
 */
 void start_search(SearchParameters params){
+    join_search_threads();
     is_searching   = FALSE; // Set up new search
-    print_on_depth = FALSE;
+    print_on_depth = !params.max_time && params.depth != MAX_DEPTH;
+    search_finalized = FALSE;
 
     search_depth = params.depth;
     search_time  = params.rec_time;
@@ -69,19 +71,13 @@ void start_search(SearchParameters params){
 
     craig_trace("start_search rec=%u max=%u depth=%u shorten=%d", params.rec_time, params.max_time, params.depth, params.can_shorten);
 
-    start_search_threads(); // Launch Threads (reaps the previous search first)
-
-    // Reset only after the previous search's threads are joined: a dying
-    // searcher claiming the fresh token would leave this search unstoppable
-    search_finalized = FALSE;
+    start_search_threads();
 
     if(params.max_time){ // If a time has been set setup the timer (Under a second the timer will not have time to launch)
         #ifdef DEBUG
         printf("info string Starting timer with max time: %d\n", params.max_time);
         #endif
         startTimerThread(params.max_time);
-    } else if (params.depth != MAX_DEPTH){ // If we are in a depth based search we want to setup to print move 
-        print_on_depth = TRUE;
     }
 }
 
@@ -243,6 +239,13 @@ i32 search_loop(ThreadData *td){
         if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
         if(td->depth > MIN_HELPER_DEPTH) resume_helpers(td->depth, td->avg_eval); // Run Search
         td->found_eval[td->depth] = search_tree(td);
+        if(abs(td->found_eval[td->depth]) > CHECKMATE_VALUE && best_move_found){
+            // A saturated search bound is not a mate score. Keep the
+            // result from the last completed iteration.
+            craig_trace("depth %u returned an out-of-range score", td->depth);
+            td->depth = search_depth + 1;
+            break;
+        }
         if(td->pv_array[0] == NO_MOVE){
             // When the opponent has a forced mate every root move clamps
             // to the fail-hard bound and the pv stays empty, which starves

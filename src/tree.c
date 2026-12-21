@@ -283,9 +283,13 @@ static inline u32 helper_select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *m
  * On a TT hit in the mainline fills the pv array with the PV for printing
  */
 static inline void pvFill(Position pos, Move* pv_array, u8 depth){
-   u8 ply = 0;
+   // Preserve the root move selected by this search even if its table
+   // entry is absent or contains a move from a different iteration.
+   if(depth == 0 || pv_array[0] == NO_MOVE) return;
+   _make_move(&pos, pv_array[0]);
+   u8 ply = 1;
    TTEntryData ttEntry = get_tt_entry(pos.hash);
-   while(ttEntry.data && ttEntry.fields.depth > 0 && ply < depth){
+   while(ttEntry.data && ttEntry.fields.depth > 0 && ttEntry.fields.move != NO_MOVE && ply < depth){
       pv_array[ply] = ttEntry.fields.move;
       #ifdef DEBUG
       if(ttEntry.fields.move == NO_MOVE) printf("NO MOVE FOUND IN PV");
@@ -341,13 +345,11 @@ i32 search_tree(ThreadData *td){
          // A full width search is as wide as it gets, accept its result
          if(asp_min == MIN_EVAL + 1 && asp_max == MAX_EVAL - 1) break;
          if(eval <= asp_min){
-            asp_upper = ASP_EDGE;
             asp_lower = (asp_lower + ASP_EDGE) * 2;
             td->time_pref = EXTEND_TIME; // Extend time if we miss the window low
          }
          else if(eval >= asp_max){
             asp_upper = (asp_upper + ASP_EDGE) * 2;
-            asp_lower = ASP_EDGE;
          }
          else if(td->pv_array[0] == NO_MOVE){
             asp_upper = (asp_upper + ASP_EDGE) * 2;
@@ -359,8 +361,17 @@ i32 search_tree(ThreadData *td){
          asp_upper = MIN(asp_upper, 2 * MAX_EVAL);
 
          q = eval;
-         asp_min = MAX(q - asp_lower, MIN_EVAL + 1);
-         asp_max = MIN(q + asp_upper, MAX_EVAL - 1);
+         // Keep previously searched bounds when a retry fails on the
+         // opposite side. Sliding the window can repeat the same misses.
+         i32 next_min = MAX(MIN(asp_min, q - asp_lower), MIN_EVAL + 1);
+         i32 next_max = MIN(MAX(asp_max, q + asp_upper), MAX_EVAL - 1);
+         if (next_min == asp_min && next_max == asp_max) {
+            // A retry hit a clamped bound. Search the full range once.
+            next_min = MIN_EVAL + 1;
+            next_max = MAX_EVAL - 1;
+         }
+         asp_min = next_min;
+         asp_max = next_max;
 
          #ifdef DEBUG
          if(debug_print_search){
@@ -980,11 +991,15 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    debug[QS][NODE_COUNT]++;
    //printf("Pos->Eval in q search: %d\n", pos->eval);
    #endif
-   // Check the bounds
-   if(q_ply >= MAX_QUIESCE_PLY) return alpha;
-   
    // Handle Draw or Mate
    if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
+
+   if(q_ply >= MAX_QUIESCE_PLY){
+      Move legal[MAX_MOVES];
+      if(generateLegalMoves(pos, legal) == 0)
+         return (pos->flags & IN_CHECK) ? -(CHECKMATE_VALUE - ply) : 0;
+      return eval_position(pos);
+   }
 
    // Check to see if the player can opt to not move and be better
    // Standing pat is not an option while in check
