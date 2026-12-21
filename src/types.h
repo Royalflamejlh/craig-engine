@@ -191,6 +191,8 @@ typedef enum {
     END_GAME
 } Stage;
 
+// Hidden layer size. trainer/train_nnue.py reads this line for its default,
+// and networks of any other size are rejected, so a change needs a new network
 #ifndef NNUE_HIDDEN
 #define NNUE_HIDDEN 256
 #endif

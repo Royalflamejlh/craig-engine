@@ -21,8 +21,10 @@ Examples:
 import argparse
 import glob
 import os
+import re
 import struct
 import sys
+from array import array
 
 import numpy as np
 
@@ -38,6 +40,27 @@ WEIGHT_CLIP = 1.98  # keeps quantized accumulators well inside i16
 
 PIECE_INDEX = {c: i for i, c in enumerate("PNBRQKpnbrqk")}
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+TYPES_H = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "types.h")
+
+# Maps a feature to the same piece seen from the other perspective, so only
+# the side to move's features have to be stored
+FLIP = np.array([(f // 64 + 6) % 12 * 64 + (f % 64 ^ 56) for f in range(INPUT)] + [PAD],
+                dtype=np.uint16)
+
+
+def engine_hidden():
+    """The hidden size the engine is built with, NNUE_HIDDEN in src/types.h."""
+    with open(TYPES_H) as f:
+        match = re.search(r"^#define NNUE_HIDDEN (\d+)", f.read(), re.M)
+    if not match:
+        sys.exit(f"no NNUE_HIDDEN definition found in {TYPES_H}")
+    return int(match.group(1))
+
+
+def warn_hidden(hidden):
+    if hidden != engine_hidden():
+        print(f"warning: hidden size {hidden}, but src/types.h has NNUE_HIDDEN "
+              f"{engine_hidden()}: the engine will reject this network", file=sys.stderr)
 
 
 def fen_features(fen):
@@ -61,37 +84,58 @@ def fen_features(fen):
 
 
 def load_dataset(paths, cache):
+    """Returns (features, scores, shard sizes), 68 bytes per position."""
+    source = [f"{os.path.basename(p)}:{os.path.getsize(p)}" for p in paths]
     if cache and os.path.exists(cache):
         data = np.load(cache)
-        return data["us"], data["them"], data["score"]
+        if "source" in data and data["source"].tolist() == source:
+            return data["us"], data["score"], data["shards"]
+        print(f"{cache} was built from other data files, rebuilding it")
 
-    us_rows, them_rows, scores = [], [], []
+    # Typed arrays: lists of Python ints need over ten times the memory
+    us, score = array("H"), array("f")
+    shards = []
     skipped = 0
     for path in paths:
+        before = len(score)
         with open(path) as f:
             for line in f:
                 try:
                     fen, _, cp = line.strip().rpartition(";")
                     white, black, wtm = fen_features(fen)
-                    score = int(cp)
+                    cp = int(cp)
                 except (IndexError, KeyError, ValueError):
                     skipped += 1  # truncated or malformed line
                     continue
-                us, them = (white, black) if wtm else (black, white)
-                us_rows.append(us + [PAD] * (MAX_FEATURES - len(us)))
-                them_rows.append(them + [PAD] * (MAX_FEATURES - len(them)))
-                scores.append(score)
-        print(f"loaded {path}: {len(scores)} total positions")
+                row = white if wtm else black
+                us.extend(row + [PAD] * (MAX_FEATURES - len(row)))
+                score.append(cp)
+        shards.append(len(score) - before)
+        print(f"loaded {path}: {len(score)} total positions", flush=True)
     if skipped:
         print(f"skipped {skipped} malformed lines")
 
-    us = np.array(us_rows, dtype=np.uint16)
-    them = np.array(them_rows, dtype=np.uint16)
-    score = np.array(scores, dtype=np.float32)
+    us = np.frombuffer(us, dtype=np.uint16).reshape(-1, MAX_FEATURES)
+    score = np.frombuffer(score, dtype=np.float32)
     if cache:
-        np.savez_compressed(cache, us=us, them=them, score=score)
+        with open(cache, "wb") as f:
+            np.savez(f, us=us, score=score, shards=shards, source=source)
         print(f"cached dataset to {cache}")
-    return us, them, score
+    return us, score, shards
+
+
+def split_validation(shards):
+    """Holds out the end of every shard. Neighbouring lines come from the
+    same game, a random split would put near copies in both halves."""
+    fraction = min(0.1, max(0.01, 1024 / max(1, sum(shards))))
+    train_rows, val_rows = [], []
+    start = 0
+    for size in shards:
+        cut = start + size - int(np.ceil(size * fraction))
+        train_rows.append(np.arange(start, cut))
+        val_rows.append(np.arange(cut, start + size))
+        start += size
+    return np.concatenate(train_rows), np.concatenate(val_rows)
 
 
 def sigmoid(x):
@@ -130,18 +174,16 @@ def train(args):
         paths.extend(sorted(glob.glob(pattern)))
     if not paths:
         sys.exit("no data files matched")
-    us, them, score = load_dataset(paths, args.cache)
-    n = len(score)
-    print(f"dataset: {n} positions, hidden size {args.hidden}")
+    us, score, shards = load_dataset(paths, args.cache)
+    train_rows, val_rows = split_validation(shards)
+    n = len(train_rows)
+    print(f"dataset: {n} training and {len(val_rows)} validation positions, "
+          f"hidden size {args.hidden}")
+    if n < args.batch:
+        sys.exit(f"fewer training positions than one batch ({args.batch}), lower --batch")
+    warn_hidden(args.hidden)
 
     rng = np.random.default_rng(42)
-    holdout = max(1024, n // 100)
-    perm = rng.permutation(n)
-    us, them, score = us[perm], them[perm], score[perm]
-    val_us, val_them, val_score = us[:holdout], them[:holdout], score[:holdout]
-    us, them, score = us[holdout:], them[holdout:], score[holdout:]
-    n = len(score)
-
     hidden = args.hidden
     if args.init:
         # Warm start from an exported network (loses only quantization noise)
@@ -171,10 +213,8 @@ def train(args):
     # raw centipawns which keeps gradients alive for large advantages
     if args.loss == "sigmoid":
         target = sigmoid(score / SCALE)
-        val_target = sigmoid(val_score / SCALE)
     else:
         target = score / SCALE
-        val_target = val_score / SCALE
     xu = np.zeros((batch, INPUT + 1), dtype=np.float32)
     xt = np.zeros((batch, INPUT + 1), dtype=np.float32)
 
@@ -188,17 +228,35 @@ def train(args):
 
     optimizers = (opt_w1, opt_b1, opt_w2, opt_b2)
     decay_at = {max(1, int(args.epochs * 0.6)), max(2, int(args.epochs * 0.85))}
-    for epoch in range(1, args.epochs + 1):
+
+    # Everything needed to continue after an interruption, saved every epoch
+    checkpoint = args.out + ".ckpt.npz"
+    settings = [hidden, args.epochs, batch, args.loss, str(args.lr), n]
+    first_epoch = 1
+    if args.resume:
+        state = np.load(checkpoint)
+        if state["settings"].tolist() != [str(x) for x in settings]:
+            sys.exit(f"{checkpoint} was written with other settings or data: "
+                     f"{state['settings'].tolist()}, now {settings}")
+        w1, b1, w2, b2 = (state[k] for k in ("w1", "b1", "w2", "b2"))
+        for i, opt in enumerate(optimizers):
+            opt.m, opt.v = state[f"m{i}"], state[f"v{i}"]
+            opt.t, opt.lr = int(state["t"]), float(state["lr"])
+        first_epoch = int(state["epoch"]) + 1
+        print(f"resuming at epoch {first_epoch} from {checkpoint}")
+
+    for epoch in range(first_epoch, args.epochs + 1):
         if epoch in decay_at:
             for opt in optimizers:
                 opt.lr *= 0.3
             print(f"learning rate decayed to {opt_w1.lr:.2e}")
-        order = rng.permutation(n)
+        # Seeded per epoch so a resumed run shuffles like an uninterrupted one
+        order = np.random.default_rng([42, epoch]).permutation(train_rows)
         losses = []
         for start in range(0, n - batch + 1, batch):
             rows = order[start:start + batch]
             mu = batch_matrix(us[rows], xu)
-            mt = batch_matrix(them[rows], xt)
+            mt = batch_matrix(FLIP[us[rows]], xt)
             t = target[rows]
 
             pre_u, pre_t, h_u, h_t, out = forward(mu, mt)
@@ -227,19 +285,22 @@ def train(args):
 
         # validation over the held out slice
         val_losses = []
-        for start in range(0, len(val_score), batch):
-            rows = np.arange(start, min(start + batch, len(val_score)))
-            mu = batch_matrix(val_us[rows], xu[:len(rows)])
-            mt = batch_matrix(val_them[rows], xt[:len(rows)])
+        for start in range(0, len(val_rows), batch):
+            rows = val_rows[start:start + batch]
+            mu = batch_matrix(us[rows], xu[:len(rows)])
+            mt = batch_matrix(FLIP[us[rows]], xt[:len(rows)])
             out = forward(mu, mt)[4]
             pred = sigmoid(out) if args.loss == "sigmoid" else out
-            val_losses.append(np.mean((pred - val_target[rows]) ** 2))
-        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  val {np.mean(val_losses):.6f}")
+            val_losses.append(np.mean((pred - target[rows]) ** 2))
+        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  val {np.mean(val_losses):.6f}", flush=True)
 
-        if epoch % 10 == 0 or epoch == args.epochs:
-            export(w1[:INPUT], b1, w2, b2, hidden, args.out)
-
-    export(w1[:INPUT], b1, w2, b2, hidden, args.out)
+        export(w1[:INPUT], b1, w2, b2, hidden, args.out)
+        moments = {f"m{i}": opt.m for i, opt in enumerate(optimizers)}
+        moments.update({f"v{i}": opt.v for i, opt in enumerate(optimizers)})
+        with open(checkpoint + ".tmp", "wb") as f:
+            np.savez(f, settings=[str(x) for x in settings], epoch=epoch, t=opt_w1.t,
+                     lr=opt_w1.lr, w1=w1, b1=b1, w2=w2, b2=b2, **moments)
+        os.replace(checkpoint + ".tmp", checkpoint)
 
 
 def export(w1, b1, w2, b2, hidden, path):
@@ -258,8 +319,13 @@ def export(w1, b1, w2, b2, hidden, path):
 
 def read_net(path):
     with open(path, "rb") as f:
-        magic, version, inputs, hidden = struct.unpack("<4I", f.read(16))
-        assert (magic, version, inputs) == (MAGIC, VERSION, INPUT), "bad header"
+        header = f.read(16)
+        if len(header) < 16 or struct.unpack("<3I", header[:12]) != (MAGIC, VERSION, INPUT):
+            sys.exit(f"{path} is not a compatible network file")
+        hidden = struct.unpack("<I", header[12:])[0]
+        expected = 16 + 2 * hidden * (INPUT + 3) + 4
+        if os.path.getsize(path) != expected:
+            sys.exit(f"{path} has {os.path.getsize(path)} bytes, expected {expected}")
         l1w = np.frombuffer(f.read(INPUT * hidden * 2), dtype="<i2").reshape(INPUT, hidden)
         l1b = np.frombuffer(f.read(hidden * 2), dtype="<i2")
         l2w = np.frombuffer(f.read(2 * hidden * 2), dtype="<i2")
@@ -270,6 +336,7 @@ def read_net(path):
 def check(args):
     """Quantized eval of a FEN with the same integer math as the engine."""
     l1w, l1b, l2w, l2b, hidden = read_net(args.net)
+    warn_hidden(hidden)
     fen = START_FEN if args.fen == "startpos" else args.fen
     white, black, wtm = fen_features(fen)
     acc_w = l1b + l1w[white].sum(axis=0)
@@ -295,6 +362,10 @@ def random_net(args):
 
 
 def embed(args):
+    hidden = read_net(args.net)[4]
+    if hidden != engine_hidden():
+        sys.exit(f"{args.net} has hidden size {hidden}, but src/types.h has NNUE_HIDDEN "
+                 f"{engine_hidden()}: change it first, or the engine would reject the network")
     with open(args.net, "rb") as f:
         blob = f.read()
     lines = [
@@ -326,18 +397,22 @@ def main():
     p = sub.add_parser("train")
     p.add_argument("--data", nargs="+", required=True, help="datagen output files or globs")
     p.add_argument("--out", default="craig.nnue")
-    p.add_argument("--cache", default=None, help="npz cache for the parsed dataset")
-    p.add_argument("--hidden", type=int, default=128)
+    p.add_argument("--cache", default=None, help="npz cache for the parsed dataset, rebuilt when the data files change")
+    p.add_argument("--hidden", type=int, default=engine_hidden(),
+                   help="default: NNUE_HIDDEN in src/types.h")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch", type=int, default=16384)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--loss", choices=["sigmoid", "cp"], default="cp")
     p.add_argument("--init", default=None, help="warm start from an exported .nnue")
+    p.add_argument("--resume", action="store_true",
+                   help="continue an interrupted run from <out>.ckpt.npz")
     p.set_defaults(func=train)
 
     p = sub.add_parser("random-net")
     p.add_argument("--out", required=True)
-    p.add_argument("--hidden", type=int, default=128)
+    p.add_argument("--hidden", type=int, default=engine_hidden(),
+                   help="default: NNUE_HIDDEN in src/types.h")
     p.add_argument("--seed", type=int, default=1234)
     p.set_defaults(func=random_net)
 

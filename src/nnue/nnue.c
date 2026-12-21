@@ -34,18 +34,23 @@ static i16 read_i16(const unsigned char* buf){
  * Parses a network from a memory buffer, returns TRUE on success
  */
 static b32 nnue_parse(const unsigned char* buf, size_t size){
+    if(size < 16 || read_u32(buf) != NNUE_MAGIC || read_u32(buf + 4) != NNUE_VERSION
+        || read_u32(buf + 8) != NNUE_INPUT){
+        printf("info string NNUE network rejected: not a compatible network file\n");
+        return FALSE;
+    }
+    if(read_u32(buf + 12) != NNUE_HIDDEN){
+        printf("info string NNUE network rejected: hidden size %u, this build needs %d (NNUE_HIDDEN in types.h)\n",
+            read_u32(buf + 12), NNUE_HIDDEN);
+        return FALSE;
+    }
     const size_t expected = 16
         + (size_t)NNUE_INPUT * NNUE_HIDDEN * 2
         + (size_t)NNUE_HIDDEN * 2
         + (size_t)2 * NNUE_HIDDEN * 2
         + 4;
     if(size != expected){
-        printf("info string NNUE network has size %zu, expected %zu\n", size, expected);
-        return FALSE;
-    }
-    if(read_u32(buf) != NNUE_MAGIC || read_u32(buf + 4) != NNUE_VERSION
-        || read_u32(buf + 8) != NNUE_INPUT || read_u32(buf + 12) != NNUE_HIDDEN){
-        printf("info string NNUE network has an incompatible header\n");
+        printf("info string NNUE network rejected: size %zu, expected %zu\n", size, expected);
         return FALSE;
     }
     buf += 16;

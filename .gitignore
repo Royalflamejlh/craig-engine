@@ -43,3 +43,4 @@ src/gmon.out
 __pycache__/
 /chess_bf.engine
 /chess_prev.engine
+/data/

@@ -6,7 +6,7 @@ This is a chess engine program that I have been working on for a while in a comp
 - Move generation
 - Move pruning and Sorting
 - Evaluation function
-- NNUE evaluation ((768→128)x2 network with an incrementally updated accumulator)
+- NNUE evaluation ((768→256)x2 network with an incrementally updated accumulator)
 - Alpha-Beta Pruning
 - Position Hashing
 - Transposition
@@ -20,19 +20,80 @@ to the classical evaluation otherwise. A default network is compiled into the bi
 (`src/nnue/nnue_net.c`); a `craig.nnue` file in the working directory or the
 `EvalFile` UCI option overrides it.
 
-Training a new network:
-```
-# 1. Generate training data (repeat with different seeds/files, in a directory
-#    with no craig.nnue so labels come from the search you intend to distill)
-./craig.engine datagen <positions> <depth> <seed> <outfile>
+### Network size
+`NNUE_HIDDEN` in `src/types.h` is the only place the hidden size is set; the trainer
+reads its default from there. The engine rejects a network of any other size with an
+`info string` naming both sizes. It then keeps the network it already had, or uses the
+classical evaluation if there is none. `embed` refuses a network that does not match.
 
-# 2. Train (pure numpy, no GPU needed)
-python3 trainer/train_nnue.py train --data 'shard_*.txt' --out craig.nnue
+### Training a larger network
+Recommended: 512 hidden, on 20M positions at depth 5 to start with, growing towards 50M
+if validation loss is still improving. These are judgement calls, not tested results:
+- 512 doubles the network to about 395,000 weights, and 20M positions gives about 50 per
+  weight. A larger network also makes every node slower, so 1024 is a poor next step
+  until 512 has won a match.
+- Train a 256 network on the same data as well (step 3). Otherwise a gain could come from
+  the data alone.
 
-# 3. Optionally embed the network into the binary and rebuild
-python3 trainer/train_nnue.py embed --net craig.nnue --out src/nnue/nnue_net.c
-cd src && make l_release
+Run everything from the repository root. `data/` is ignored by git.
 ```
+# 1. Keep the current engine, as the data generator and as the match opponent.
+#    Do this BEFORE changing NNUE_HIDDEN: afterwards the embedded network no longer
+#    fits, and datagen would label positions with the classical evaluation.
+mkdir -p data
+(cd src && make l_release)
+cp src/craig.engine data/craig-256.engine
+
+# 2. Generate 20 shards of 1M positions, 6 at a time. Each process uses a 256 MB hash
+#    table. Every shard needs its own seed. Rerunning a seed overwrites its shard, so
+#    add data later with new seeds (1021 1050, ...). An interrupted shard is usable.
+#    Each process must print "NNUE network loaded (embedded)"; data/ must not contain a
+#    craig.nnue, which would replace the embedded network.
+(cd data && seq 1001 1020 | xargs -P 6 -I{} nice -n 19 \
+    ./craig-256.engine datagen 1000000 5 {} shard_{}.txt)
+# Optional: count positions that occur more than once (expect a small share)
+cut -d' ' -f1-4 data/shard_*.txt | sort | uniq -d | wc -l
+
+# 3. Set NNUE_HIDDEN to 512 in src/types.h, then train. After an interruption, repeat
+#    the same command with --resume; it continues from the last finished epoch.
+nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
+    --cache data/cache.npz --epochs 20 --out data/net512.nnue
+#    The 256 control (its size warning is expected)
+nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
+    --cache data/cache.npz --epochs 20 --hidden 256 --out data/net256.nnue
+
+# 4. Embed and rebuild
+python3 trainer/train_nnue.py embed --net data/net512.nnue --out src/nnue/nnue_net.c
+(cd src && make l_release)
+cp src/craig.engine data/craig-512.engine
+
+# 5. Check: both commands must print the same number, for several FENs
+FEN="r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+python3 trainer/train_nnue.py check --net data/net512.nnue --fen "$FEN"
+(echo "position fen $FEN"; echo eval; sleep 1; echo quit) | data/craig-512.engine | grep "string eval"
+
+# 6. Match test: an SPRT that uses every core. There must be no craig.nnue in the
+#    repository root, both engines would try to load it.
+python3 test.py data/craig-512.engine data/craig-256.engine
+```
+To match test the 256 control, set `NNUE_HIDDEN` back to 256, then repeat steps 4 to 6
+with `net256.nnue` and a different engine name. Commit `src/types.h` and
+`src/nnue/nnue_net.c` together, and only if the new network wins.
+
+Cost, from tiny samples on an M2 that was busy with other work (300 positions per depth,
+three training batches). Treat these as rough extrapolations:
+- Datagen: about 85 positions per CPU-second at depth 4 and 42 at depth 5. 20M positions
+  at depth 5 is therefore about 130 CPU-hours, divided by the number of processes.
+- Training at 512: about 15,000 positions per CPU-second, so 20 epochs of 20M is about
+  7 CPU-hours. 256 takes roughly half of that.
+- Memory: 68 bytes per position for the dataset, 1.4 GB for 20M, plus working copies.
+
+Limits to know about:
+- Shards hold only the position and search score. Game results are not recorded, so
+  training on results would need a datagen change and new data.
+- Duplicate positions are not removed.
+- The last 1% of each shard is held out for validation, so games are not split between
+  training and validation (except one per shard at the boundary).
 
 ## Acknowledgements
 Shout out to the [Chess Programming WIKI](https://chessprogramming.org/)
