@@ -959,6 +959,10 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
       //printf("zws further search score %d\n", score);
       #endif
       i32 score = -zw_search(td, 1-beta, search_depth, ply + 1, FALSE);
+      // A reduced fail high is only trusted once confirmed at full depth
+      if( score >= beta && search_depth < depth - 1 ){
+         score = -zw_search(td, 1-beta, depth - 1, ply + 1, FALSE);
+      }
       unmake_move(td, moveList[i]);
       #ifdef DEBUG
       if(!compare_positions(&td->pos, &prev_pos)){
