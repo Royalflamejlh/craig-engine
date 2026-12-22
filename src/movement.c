@@ -40,6 +40,20 @@ u16 generateLegalMoves(Position* position,  Move* moveList){
     return *size;
 }
 
+/* Whether generateLegalMoves would find a move, usually without generating any */
+b32 hasLegalMove(Position* position){
+    if(!(position->flags & IN_CHECK)){
+        i32 turn = position->flags & TURN_MASK;
+        u64 ownPos = position->color[turn];
+        u64 empty = ~(ownPos | position->color[!turn]);
+        u64 pawns = position->pawn[turn] & ~position->pinned;
+        if((turn ? northOne(pawns) : southOne(pawns)) & empty) return TRUE;
+        if(getKnightAttacks(position->knight[turn] & ~position->pinned) & ~ownPos) return TRUE;
+    }
+    Move moveList[MAX_MOVES];
+    return generateLegalMoves(position, moveList) != 0;
+}
+
 /* Generate Moves that capture pieces, and put the opponents king in check */
 u16 generateThreatMoves(Position* position,  Move* moveList){
     i32 size[] = {0};

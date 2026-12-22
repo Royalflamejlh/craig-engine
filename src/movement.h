@@ -2,6 +2,7 @@
 #include "types.h"
 u16 generateLegalMoves(Position* pos,  Move* moveList);
 u16 generateThreatMoves(Position* pos,  Move* moveList);
+b32 hasLegalMove(Position* pos);
 u64 generatePinnedPieces(Position* pos);
 void make_move(ThreadData *td, Move move);
 void _make_move(Position *pos,  Move move);

@@ -301,11 +301,11 @@ i32 nnue_evaluate(Position* pos){
 
     i32 sum = 0;
     for(i32 i = 0; i < NNUE_HIDDEN; i++){
-        i32 clipped = us[i] < 0 ? 0 : (us[i] > NNUE_QA ? NNUE_QA : us[i]);
+        i16 clipped = us[i] < 0 ? 0 : (us[i] > NNUE_QA ? NNUE_QA : us[i]);
         sum += clipped * l2_weights[i];
     }
     for(i32 i = 0; i < NNUE_HIDDEN; i++){
-        i32 clipped = them[i] < 0 ? 0 : (them[i] > NNUE_QA ? NNUE_QA : them[i]);
+        i16 clipped = them[i] < 0 ? 0 : (them[i] > NNUE_QA ? NNUE_QA : them[i]);
         sum += clipped * l2_weights[NNUE_HIDDEN + i];
     }
     sum += l2_bias;

@@ -854,15 +854,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
    if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
 
-   Move moveList[MAX_MOVES];
-   i32 moveVals[MAX_MOVES];
-   u32 size = generateLegalMoves(pos, moveList);
-   //Handle Draw or Mate
-   if(size == 0){
-      if(pos->flags & IN_CHECK) return -(CHECKMATE_VALUE - ply);
-      else return 0;
-   }
-
+   // Finished games are never stored, so a hit does not need the moves
    TTEntryData ttEntry = get_tt_entry(pos->hash);
    Move ttMove = NO_MOVE;
    if (ttEntry.data) {
@@ -903,10 +895,21 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    }
 
    if( depth <= 0 ){
+      //Handle Draw or Mate
+      if(!hasLegalMove(pos)) return (pos->flags & IN_CHECK) ? -(CHECKMATE_VALUE - ply) : 0;
       i32 q_eval = q_search(td, beta-1, beta, ply, 0);
       if     (q_eval <= beta-1) store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), ALL_NODE, NO_MOVE);
       else if(q_eval >= beta)  store_tt_entry(pos->hash, 0, eval_to_tt(q_eval, ply), CUT_NODE, NO_MOVE);
       return q_eval;
+   }
+
+   Move moveList[MAX_MOVES];
+   i32 moveVals[MAX_MOVES];
+   u32 size = generateLegalMoves(pos, moveList);
+   //Handle Draw or Mate
+   if(size == 0){
+      if(pos->flags & IN_CHECK) return -(CHECKMATE_VALUE - ply);
+      else return 0;
    }
 
    //Set up prunability
@@ -1028,8 +1031,7 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
 
    if(q_ply >= MAX_QUIESCE_PLY){
-      Move legal[MAX_MOVES];
-      if(generateLegalMoves(pos, legal) == 0)
+      if(!hasLegalMove(pos))
          return (pos->flags & IN_CHECK) ? -(CHECKMATE_VALUE - ply) : 0;
       return eval_position(pos);
    }
@@ -1058,8 +1060,8 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    i32 moveVals[MAX_MOVES];
    i32 size = generateThreatMoves(pos, moveList);
    if(size == 0){
-      size = generateLegalMoves(pos, moveList);
-      if(size == 0){ // Check for end game
+      // In check every legal move is a threat move, so there is none
+      if((pos->flags & IN_CHECK) || !hasLegalMove(pos)){ // Check for end game
          if(pos->flags & IN_CHECK){
             return -(CHECKMATE_VALUE - ply); // Check Mate
          }
