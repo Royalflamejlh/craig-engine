@@ -26,8 +26,13 @@ static const u32 END_GAME_PIECES        = 16;   // Pieces left to count as late 
 /**
  * Search Parameters
  */
-static const real64 SEARCH_REDUCTION_LEVEL = 0.75; // How much time is reduced when search finds move to reduce time on
-static const real64 SEARCH_EXTENSION_LEVEL = 1.5;  // How much time is expanded when search finds move to extend time on
+static const real64 SEARCH_REDUCTION_LEVEL = 0.75; // Part of the time budget used while the search is settled
+static const real64 SEARCH_EXTENSION_LEVEL = 1.5;  // Part of the time budget used while the search is unsettled
+static const u32 TIME_PREF_DEPTHS      = 7;    // Iterations looked at to tell whether the search is settled
+static const i32 STABLE_EVAL_RANGE     = 50;   // Centipawns the scores of these may differ by in a settled search
+static const i32 UNSTABLE_EVAL_RANGE   = 200;  // Centipawns from which the search counts as unsettled
+static const u32 EXPECTED_MOVES_LEFT   = 20;   // The clock is divided by this without movestogo
+static const real64 INCREMENT_USE      = 0.75; // Part of the increment that is spent on every move
 static const u32 CLOCK_MARGIN_MS       = 100;  // Part of the clock kept back for the delay until the move reaches the GUI
 static const u32 MATE_DEPTH_MARGIN     = 4;    // Plies searched past the length of the mate asked for, reductions hide it at first
 static const u32 NODE_CHECK_INTERVAL   = 64;   // How often the helpers' nodes are added up under a node limit

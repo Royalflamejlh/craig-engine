@@ -584,46 +584,39 @@ static u32 clamp_to_clock(u32 limit, u32 remaining){
 }
 
 /*
+ * Share of the clock for one move until the next time control. The control
+ * counts as one move further away, which leaves a reserve for the last one.
+ */
+static u32 movestogo_share(u32 remaining, u32 inc, u32 moves_remain){
+    return (u32)((real64)remaining / ((real64)moves_remain + 1) + (real64)inc * INCREMENT_USE);
+}
+
+/*
  * Returns the recommended search time
  */
 u32 calculate_rec_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 moves_remain, u8 turn){
-    u32 time = 0;
-    i64 advantage = 0; // Signed, unsigned subtraction wraps when behind on the clock
-    if(turn){
-        time = wtime + winc;
-        advantage = (i64)wtime - (i64)btime;
-    } else{
-        time = btime + binc;
-        advantage = (i64)btime - (i64)wtime;
-    }
-    u32 rec;
-    if(moves_remain) rec = time / moves_remain;
-    else if(time <= 10) rec = 1;
-    else if(time <= 100) rec = 20;
-    else if(time <= 1000) rec = 200;
-    else if(advantage > 0) rec = time / 10;
-    else rec = time / 20;
-    return clamp_to_clock(rec, turn ? wtime : btime);
+    u32 remaining = turn ? wtime : btime;
+    u32 inc       = turn ? winc  : binc;
+    if(moves_remain) return clamp_to_clock(movestogo_share(remaining, inc, moves_remain), remaining);
+    return clamp_to_clock(remaining / EXPECTED_MOVES_LEFT + (u32)(inc * INCREMENT_USE), remaining);
 }
 
 /*
  * Returns the maximum search time
  */
 u32 calculate_max_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 moves_remain, u8 turn){
-    u32 time = 0;
-    if(turn){
-        time = wtime + winc;
-    } else{
-        time = btime + binc;
-    }
     u32 remaining = turn ? wtime : btime;
-    if(moves_remain) return clamp_to_clock(time / moves_remain, remaining);
-    u32 max = (time / 5) + 1;
+    u32 inc       = turn ? winc  : binc;
+    if(moves_remain){
+        // Up to three shares, but at least half of the rest is for later moves
+        u32 share = MIN(movestogo_share(remaining, inc, moves_remain), remaining);
+        return clamp_to_clock(MIN((u64)share * 3, share + (remaining - share) / 2), remaining);
+    }
+    u32 max = ((remaining + inc) / 5) + 1;
     // With a low clock the old bound settles at spending one increment
     // per move, hovering just above the flag where any output or
     // scheduling latency loses on time. Spend under the increment
     // instead so the clock climbs back to a safe cushion.
-    u32 inc       = turn ? winc  : binc;
     if(remaining < 1000){
         u32 rebuild = (inc / 2) + (remaining / 20) + 1;
         max = MIN(max, rebuild);

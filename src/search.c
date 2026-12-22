@@ -13,6 +13,7 @@
 #include "types.h"
 #include "util.h"
 #include "params.h"
+#include "nnue/nnue.h"
 #include <unistd.h>
 
 #define FIRST_MOVE_WAIT_MS 50 // Longest a stop waits for the first iteration
@@ -98,7 +99,7 @@ _Atomic volatile u8 print_on_depth;        // Flag for whether or not to answer 
 
 // Search Parameters
 _Atomic volatile u32 search_depth;
-_Atomic volatile u32 search_time;
+_Atomic volatile u32 search_time;          // Time budget, 0 to stop after the running iteration
 _Atomic volatile u64 start_time;
 u64 node_limit;             // Only changes between searches
 static u64 completed_nodes; // Nodes of the finished iterations, only used by the main search thread
@@ -223,48 +224,34 @@ void exit_search(){
 }
 
 /*
- * Function to update the search time for the search loop
+ * Returns the time the search should take given its last iterations: the
+ * budget times a factor that is worked out from scratch after each of them
  */
-static void update_search_time(ThreadData *td, u8 updated){
-    if(!can_shorten) return;
-
-    // If we are have found a checkmate then we want to stop searching
-    if(td->time_pref == HALT_TIME       ||  
-        td->found_eval[td->depth] >= (CHECKMATE_VALUE-MAX_MOVES)){
-        search_time = 0;
-    }
-
-    // If we have a good evaluation and we are in the endgame, extend to look for mate
-    if(!updated && td->pos.stage == END_GAME && td->found_eval[td->depth] >= 5){
-        td->time_pref = EXTEND_TIME;
-    }
+static u32 wanted_search_time(ThreadData *td){
+    // If we have found a checkmate then we want to stop searching
+    if(td->time_pref == HALT_TIME ||
+        td->found_eval[td->depth] >= (CHECKMATE_VALUE-MAX_MOVES)) return 0;
 
     // In the case of normal time we look at the past moves/evals to see if we need to continue or we can stop
-    if(td->time_pref == NORMAL_TIME){        
-        if(td->depth >= 7){
-            Move prev_move = NO_MOVE;
-            i32 move_changes = 0;
-            i32 min_eval = MAX_EVAL;
-            i32 max_eval = 0;
-            for(u32 i = td->depth; i >= td->depth - 6; i--){
-                if(td->found_eval[i] == 0 && td->found_move[i] == NO_MOVE) continue;
-                if(td->found_eval[i] > max_eval) max_eval = td->found_eval[i];
-                if(td->found_eval[i] < min_eval) min_eval = td->found_eval[i];
-                if(prev_move != td->found_move[i]) move_changes++;
-                prev_move = td->found_move[i];
-            }  
-            if( (move_changes == 0) || (abs(min_eval - max_eval) <= ( 100)))    td->time_pref = REDUCE_TIME;
-            if( (move_changes >  3) || (abs(min_eval - max_eval) >= (1000)))    td->time_pref = EXTEND_TIME;
+    if(td->time_pref == NORMAL_TIME && td->depth >= TIME_PREF_DEPTHS){
+        i32 move_changes = 0;
+        i32 min_eval = MAX_EVAL;
+        i32 max_eval = MIN_EVAL;
+        u32 first = td->depth - TIME_PREF_DEPTHS + 1;
+        for(u32 i = first; i <= td->depth; i++){
+            max_eval = MAX(max_eval, td->found_eval[i]);
+            min_eval = MIN(min_eval, td->found_eval[i]);
+            if(i > first && td->found_move[i] != td->found_move[i-1]) move_changes++;
         }
+        i32 centipawn = nnue_active ? 1 : PawnValue / 100; // The evaluations differ in scale
+        i32 range = (max_eval - min_eval) / centipawn;
+        if(move_changes > 3 || range >= UNSTABLE_EVAL_RANGE)      td->time_pref = EXTEND_TIME;
+        else if(move_changes == 0 && range <= STABLE_EVAL_RANGE)  td->time_pref = REDUCE_TIME;
     }
 
-    // Update the search time.
-    if(td->time_pref == REDUCE_TIME){
-        search_time = (u32)((real64)search_time * SEARCH_REDUCTION_LEVEL);
-    }
-    if(td->time_pref == EXTEND_TIME){
-        search_time = (u32)((real64)search_time * SEARCH_EXTENSION_LEVEL);
-    }
+    if(td->time_pref == REDUCE_TIME) return (u32)((real64)search_time * SEARCH_REDUCTION_LEVEL);
+    if(td->time_pref == EXTEND_TIME) return (u32)((real64)search_time * SEARCH_EXTENSION_LEVEL);
+    return search_time;
 }
 
 /*
@@ -303,6 +290,7 @@ i32 search_loop(ThreadData *td){
     while(run_get_best_move && td->depth <= search_depth){
         if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
         u64 helper_start = get_helper_nodes();
+        td->time_pref = NORMAL_TIME; // Only counts for one iteration
         td->found_eval[td->depth] = search_tree(td); // Run Search
         completed_nodes += td->stats.node_count;
         td->stats.node_count += get_helper_nodes() - helper_start;
@@ -329,12 +317,10 @@ i32 search_loop(ThreadData *td){
 
         craig_trace("depth %u done eval=%d updated=%d elapsed=%u rec=%u run=%d", td->depth, td->found_eval[td->depth], updated, (u32)(millis() - start_time), (u32)search_time, (i32)run_get_best_move);
 
-        update_search_time(td, updated);
-
         // Gate on best_move_found rather than this depth's update: a search
         // whose updates are rejected must still stop once the budget is
         // half spent instead of running until the hard timer or later
-        if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= (search_time) / 2)
+        if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= wanted_search_time(td) / 2)
             && try_finalize_search()){ // If over 50% of the time has elapsed we stop the search
             stopTimerThread();
             break;
