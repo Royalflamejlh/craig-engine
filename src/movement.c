@@ -595,6 +595,11 @@ void unmake_move(ThreadData *td, Move move){
     pos->stage = calculateStage(pos);
 
     #ifdef DEBUG
+    if(!nnue_verify(pos)){
+        printf("Incremental NNUE accumulator does not match refreshed accumulator after unmake move!\n");
+        while(1);
+    }
+
     if(count_bits(pos->king[0]) != 1 || count_bits(pos->king[1]) != 1){
         printf("Illegal Position found without correct number of kings after unmake move!\n");
         printPosition(*pos, TRUE);

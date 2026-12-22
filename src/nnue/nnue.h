@@ -34,7 +34,7 @@
 #define NNUE_DEFAULT_FILE "craig.nnue"
 
 // Nonzero once a network has been loaded; evaluation and the
-// accumulator updates in make/unmake are all gated on this
+// accumulator bookkeeping in make/unmake are all gated on this
 extern b32 nnue_active;
 
 b32  nnue_load(const char* path);
@@ -44,7 +44,7 @@ b32  nnue_weights_loaded(void);
 void nnue_refresh(Position* pos);
 void nnue_make_move(Position* pos, Move move);
 void nnue_unmake_move(Position* pos, Move move, char captured, i32 mover_turn);
-i32  nnue_evaluate(const Position* pos);
+i32  nnue_evaluate(Position* pos); // Brings the accumulator up to date first
 
 #ifdef DEBUG
 // Compares the incrementally updated accumulator against a fresh

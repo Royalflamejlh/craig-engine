@@ -203,6 +203,16 @@ typedef struct {
     i16 v[2][NNUE_HIDDEN];
 } Accumulator;
 
+// The moved, captured and castled pieces for a move, described as
+// features to remove from and add to the accumulator
+typedef struct {
+    u8 sub_piece[2], sub_square[2];
+    u8 add_piece[2], add_square[2];
+    u8 sub_count, add_count;
+} FeatureDelta;
+
+#define NNUE_MAX_PENDING 8
+
 typedef struct {            //Each size of 2 array contains {Black, White}
     u64 pawn[2];     
     u64 bishop[2];
@@ -227,7 +237,9 @@ typedef struct {            //Each size of 2 array contains {Black, White}
 
     i32 material_eval;
 
-    Accumulator acc; //NNUE accumulator, kept in sync by make/unmake
+    Accumulator acc; //NNUE accumulator, behind the board by the pending moves
+    FeatureDelta acc_pending[NNUE_MAX_PENDING]; //Moves made since acc was up to date, oldest first
+    i32 acc_pending_cnt;
 
     Stage stage; //The stage of the game
 
