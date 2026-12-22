@@ -7,9 +7,15 @@ clipped ReLU, and a single output neuron over both accumulators with
 the side to move first. Trained in float32 with numpy, exported with
 the quantization scheme the engine expects (QA=255, QB=64, SCALE=400).
 
+The network outputs the units of its labels. Classical datagen labels have
+1000 per pawn, and so do the exchange values and margins in src/params.h:
+keep every network at that scale. SCALE is only the fixed point factor
+between the last layer and the output, it says nothing about pawns.
+
 Commands:
-  train       train a network from datagen "fen;cp" files
+  train       train a network from datagen "fen;score" or "fen;score;result" files
   random-net  write a tiny random network (pipeline testing only)
+  rescale     multiply a network's output by a factor
   check       print the quantized eval of a FEN, mirrors the C engine
   embed       generate src/nnue/nnue_net.c from a network file
 
@@ -32,6 +38,7 @@ INPUT = 768
 QA = 255
 QB = 64
 SCALE = 400
+WDL_SCALE = 2600    # fits datagen results against scores at 1000 per pawn
 MAGIC = 0x4E4E5243  # "CRNN"
 VERSION = 1
 MAX_FEATURES = 32   # 32 pieces at most
@@ -101,7 +108,8 @@ def load_dataset(paths, cache):
         with open(path) as f:
             for line in f:
                 try:
-                    fen, _, cp = line.strip().rpartition(";")
+                    # Newer files have the game result as a third field, not used yet
+                    fen, cp = line.strip().split(";")[:2]
                     white, black, wtm = fen_features(fen)
                     cp = int(cp)
                 except (IndexError, KeyError, ValueError):
@@ -209,10 +217,12 @@ def train(args):
     opt_b2 = Adam(b2.shape, args.lr)
 
     batch = args.batch
+    score = score * np.float32(args.label_scale)
     # "sigmoid" squashes scores to win probability space, "cp" trains on
-    # raw centipawns which keeps gradients alive for large advantages
+    # the raw scores which keeps gradients alive for large advantages
+    squash = SCALE / args.wdl_scale  # network output to sigmoid argument
     if args.loss == "sigmoid":
-        target = sigmoid(score / SCALE)
+        target = sigmoid(score / args.wdl_scale)
     else:
         target = score / SCALE
     xu = np.zeros((batch, INPUT + 1), dtype=np.float32)
@@ -231,7 +241,8 @@ def train(args):
 
     # Everything needed to continue after an interruption, saved every epoch
     checkpoint = args.out + ".ckpt.npz"
-    settings = [hidden, args.epochs, batch, args.loss, str(args.lr), n]
+    settings = [hidden, args.epochs, batch, args.loss, str(args.lr), n,
+                args.wdl_scale, args.label_scale]
     first_epoch = 1
     if args.resume:
         state = np.load(checkpoint)
@@ -261,9 +272,9 @@ def train(args):
 
             pre_u, pre_t, h_u, h_t, out = forward(mu, mt)
             if args.loss == "sigmoid":
-                p = sigmoid(out)
+                p = sigmoid(out * squash)
                 losses.append(np.mean((p - t) ** 2))
-                dout = (2.0 / batch) * (p - t) * p * (1.0 - p)
+                dout = (2.0 / batch) * (p - t) * p * (1.0 - p) * squash
             else:
                 losses.append(np.mean((out - t) ** 2))
                 dout = (2.0 / batch) * (out - t)
@@ -284,15 +295,17 @@ def train(args):
             w1[PAD] = 0.0
 
         # validation over the held out slice
-        val_losses = []
+        val_losses, val_errors = [], []
         for start in range(0, len(val_rows), batch):
             rows = val_rows[start:start + batch]
             mu = batch_matrix(us[rows], xu[:len(rows)])
             mt = batch_matrix(FLIP[us[rows]], xt[:len(rows)])
             out = forward(mu, mt)[4]
-            pred = sigmoid(out) if args.loss == "sigmoid" else out
+            pred = sigmoid(out * squash) if args.loss == "sigmoid" else out
             val_losses.append(np.mean((pred - target[rows]) ** 2))
-        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  val {np.mean(val_losses):.6f}", flush=True)
+            val_errors.append(np.mean(np.abs(out * SCALE - score[rows])))
+        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  val {np.mean(val_losses):.6f}  "
+              f"mean error {np.mean(val_errors):.0f}", flush=True)
 
         export(w1[:INPUT], b1, w2, b2, hidden, args.out)
         moments = {f"m{i}": opt.m for i, opt in enumerate(optimizers)}
@@ -331,6 +344,14 @@ def read_net(path):
         l2w = np.frombuffer(f.read(2 * hidden * 2), dtype="<i2")
         l2b = struct.unpack("<i", f.read(4))[0]
     return l1w.astype(np.int32), l1b.astype(np.int32), l2w.astype(np.int32), l2b, hidden
+
+
+def rescale(args):
+    """Scales the last layer, for example to test the search margins with
+    the same network at another pawn value."""
+    l1w, l1b, l2w, l2b, hidden = read_net(args.net)
+    export(l1w / QA, l1b / QA, l2w / QB * args.factor,
+           np.array([l2b / (QA * QB) * args.factor]), hidden, args.out)
 
 
 def check(args):
@@ -404,6 +425,11 @@ def main():
     p.add_argument("--batch", type=int, default=16384)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--loss", choices=["sigmoid", "cp"], default="cp")
+    p.add_argument("--wdl-scale", type=float, default=WDL_SCALE,
+                   help="score that --loss sigmoid maps to a 73%% expected result")
+    p.add_argument("--label-scale", type=float, default=1.0,
+                   help="factor on every score, to bring labels to 1000 per pawn "
+                        "(datagen prints the pawn value of its labels)")
     p.add_argument("--init", default=None, help="warm start from an exported .nnue")
     p.add_argument("--resume", action="store_true",
                    help="continue an interrupted run from <out>.ckpt.npz")
@@ -415,6 +441,12 @@ def main():
                    help="default: NNUE_HIDDEN in src/types.h")
     p.add_argument("--seed", type=int, default=1234)
     p.set_defaults(func=random_net)
+
+    p = sub.add_parser("rescale")
+    p.add_argument("--net", required=True)
+    p.add_argument("--factor", type=float, required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=rescale)
 
     p = sub.add_parser("check")
     p.add_argument("--net", required=True)
