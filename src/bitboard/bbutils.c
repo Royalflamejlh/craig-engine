@@ -79,6 +79,11 @@ Position fen_to_position(char* FEN) {
         }
         FEN++;
     }
+    // Castling needs the king and the rook at home
+    if (pos.charBoard[4]  != 'K' || pos.charBoard[7]  != 'R') pos.flags &= ~W_SHORT_CASTLE;
+    if (pos.charBoard[4]  != 'K' || pos.charBoard[0]  != 'R') pos.flags &= ~W_LONG_CASTLE;
+    if (pos.charBoard[60] != 'k' || pos.charBoard[63] != 'r') pos.flags &= ~B_SHORT_CASTLE;
+    if (pos.charBoard[60] != 'k' || pos.charBoard[56] != 'r') pos.flags &= ~B_LONG_CASTLE;
     if (*FEN == ' ') FEN++;
 
     // En passant target square
@@ -87,8 +92,13 @@ Position fen_to_position(char* FEN) {
         i32 file = *FEN - 'a'; // Convert file character to 0-7
         i32 rank = *(FEN + 1) - '1'; // Convert rank character to 0-7
         i32 en_passant_square = rank * 8 + file;
-        if(en_passant_square >= 0 && en_passant_square < 64){
-            updateBit(&pos.en_passant, en_passant_square);
+        // Like a move does, only keep it when there is a pawn to take and one to take it
+        i32 turn = pos.flags & WHITE_TURN;
+        if(file >= 0 && file < 8 && rank == (turn ? 5 : 2)){
+            u64 pushed = 1ULL << (turn ? en_passant_square - 8 : en_passant_square + 8);
+            if((pushed & pos.pawn[!turn]) && ((eastOne(pushed) | westOne(pushed)) & pos.pawn[turn])){
+                updateBit(&pos.en_passant, en_passant_square);
+            }
         }
     }
 

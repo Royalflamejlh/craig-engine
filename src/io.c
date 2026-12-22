@@ -189,7 +189,7 @@ void processGoCommand(char* input) {
     u8 infinite = FALSE;
 
     SearchParameters params;
-    params.depth = MAX_DEPTH - 1;
+    params.depth = MAX_SEARCH_DEPTH;
 
     token = strtok_r(input, " ", &saveptr);
     if(token == NULL) infinite = TRUE; // If the user only said "go" then we want to run infinite
@@ -230,11 +230,9 @@ void processGoCommand(char* input) {
         }else if (strcmp(token, "depth") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                // Clamp: found_move/found_eval are MAX_DEPTH long and the
-                // search functions take an i8 depth
                 long depth = atol(token);
                 if(depth < 1) depth = 1;
-                if(depth > 127) depth = 127;
+                if(depth > MAX_SEARCH_DEPTH) depth = MAX_SEARCH_DEPTH;
                 params.depth = (u32)depth;
             }
         }else if (strcmp(token, "perft") == 0) {
@@ -278,6 +276,16 @@ static void skipSpaces(char** input){
     while(**input == ' ') (*input)++;
 }
 
+// Nothing in the engine works without exactly one king per side
+static b32 hasBothKings(const char* fen){
+    i32 white = 0, black = 0;
+    for(; *fen && *fen != ' '; fen++){
+        white += *fen == 'K';
+        black += *fen == 'k';
+    }
+    return white == 1 && black == 1;
+}
+
 static i32 processInput(char* input){
     // Strip the line ending once so the fixed +N skips below can never
     // step past the terminator into stale buffer contents
@@ -313,6 +321,11 @@ static i32 processInput(char* input){
         else if (strncmp(input, "fen", 3) == 0) {
             input += 3;
             skipSpaces(&input);
+            if(!hasBothKings(input)){
+                printf("info string Warning: ignoring a position without one king each.\n");
+                fflush(stdout);
+                return 0;
+            }
             set_global_position(fen_to_position(input));
             while (*input != 'm' && *input != '\0') {
                 input++;

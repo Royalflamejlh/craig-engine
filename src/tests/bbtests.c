@@ -219,7 +219,7 @@ i32 testBB(void) {
 
         set_global_position(ms_pos);
         SearchParameters sp = {0};
-        sp.depth = MAX_DEPTH - 1;
+        sp.depth = MAX_SEARCH_DEPTH;
         sp.can_shorten = FALSE;
 
         start_search(sp);
@@ -308,7 +308,7 @@ i32 testBB(void) {
 
         set_global_position(puzzle_pos);
         SearchParameters sp = {0};
-        sp.depth = MAX_DEPTH - 1;
+        sp.depth = MAX_SEARCH_DEPTH;
         sp.can_shorten = FALSE;
 
         start_search(sp);

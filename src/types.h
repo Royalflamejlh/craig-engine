@@ -51,7 +51,8 @@ typedef real64 d64;
 #define MOVE_TO_MASK          0x0FC0  // 0000 1111 1100 0000
 #define MOVE_FLAG_MASK        0xF000  // 1111 0000 0000 0000
 
-#define HASHSTACK_SIZE 100
+#define MAX_SEARCH_DEPTH 127 // Deepest iteration, the search passes depths as i8
+#define HASHSTACK_SIZE 256 // Holds 100 reversible game plies and the deepest search on top
 #define KMV_CNT 3
 
 /*  Flags

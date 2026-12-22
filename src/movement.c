@@ -390,8 +390,12 @@ void _make_move(Position *pos,  Move move){
             break;
 
         case DOUBLE_PAWN_PUSH:
-            pos->en_passant = 1ULL << (turn ? to - 8 : to + 8);
-            pos->hash = hash_update_enpassant(pos->hash, turn ? to - 8 : to + 8);
+            // Only when a pawn could capture, otherwise the position would hash
+            // differently from the same one reached another way
+            if((eastOne(1ULL << to) | westOne(1ULL << to)) & pos->pawn[!turn]){
+                pos->en_passant = 1ULL << (turn ? to - 8 : to + 8);
+                pos->hash = hash_update_enpassant(pos->hash, turn ? to - 8 : to + 8);
+            }
             // Fall through
         case QUIET:
         default:
@@ -435,6 +439,7 @@ void _make_move(Position *pos,  Move move){
        u64 attackers = getAttackers(pos, king_sq, turn);
        attackers &= attackers - 1;
        if(attackers) pos->flags |= IN_D_CHECK;
+       else pos->flags &= ~IN_D_CHECK; // The move may itself have answered a double check
     }
     else pos->flags &= ~IN_D_CHECK;
 

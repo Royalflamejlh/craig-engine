@@ -497,6 +497,14 @@ static inline u8 getLMRDepth(u8 curDepth, u8 moveIdx, u8 moveCount, Move move, i
    return curDepth / 4;
 }
 
+// Draws other than stalemate. Checkmate on the last move of the fifty move
+// rule still wins, so that one is left for the caller to find
+static inline b32 isDraw(ThreadData *td){
+   Position *pos = &td->pos;
+   if(isInsufficient(pos) || isRepetition(td)) return TRUE;
+   return pos->halfmove_clock >= 100 && (!(pos->flags & IN_CHECK) || hasLegalMove(pos));
+}
+
 /*
 *
 *  PRINCIPAL VARIATION SEARCH
@@ -513,7 +521,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    #endif
    td->pv_array[ply] = NO_MOVE;
 
-   if(ply != 0 && (pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td))) return 0;
+   if(ply != 0 && isDraw(td)) return 0;
 
    Move moveList[MAX_MOVES];
    i32 moveVals[MAX_MOVES];
@@ -535,11 +543,11 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
 
    //Handle Draw, Mate, or single move
    if(size == 0){
-      if(td->time_pref && ply == 0) td->time_pref = HALT_TIME;
+      if(ply == 0) td->time_pref = HALT_TIME;
       if(pos->flags & IN_CHECK) return -(CHECKMATE_VALUE - ply);
       else return 0;
    }
-   else if(size == 1 && td->time_pref && ply == 0){
+   else if(size == 1 && ply == 0){
       td->time_pref = HALT_TIME;
    }
 
@@ -551,7 +559,9 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       debug[PVS][NODE_TT_HIT]++;
       #endif
       ttMove = ttEntry.fields.move;
-      if(ttEntry.fields.depth >= depth){
+      // The root always searches: an entry from earlier in the game does not
+      // know that its move has become a repetition
+      if(ply != 0 && ttEntry.fields.depth >= depth){
          i32 tt_eval = eval_from_tt(ttEntry.fields.eval, ply);
          switch (ttEntry.fields.node_type) {
             case PV_NODE: // Exact value
@@ -752,7 +762,7 @@ i32 helper_pv_search(ThreadData* td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    Position* pos = &td->pos;
    if(!run_get_best_move) exit_search();
    td->pv_array[ply] = NO_MOVE;
-   if(ply != 0 && (pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td))) return 0;
+   if(ply != 0 && isDraw(td)) return 0;
 
    Move moveList[MAX_MOVES];
    i32 moveVals[MAX_MOVES] = {0};
@@ -867,7 +877,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    debug[ZWS][NODE_COUNT]++;
    #endif
 
-   if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
+   if(isDraw(td)) return 0;
 
    // Finished games are never stored, so a hit does not need the moves
    TTEntryData ttEntry = get_tt_entry(pos->hash);
@@ -1043,7 +1053,7 @@ i32 q_search(ThreadData *td, i32 alpha, i32 beta, u8 ply, u8 q_ply) {
    //printf("Pos->Eval in q search: %d\n", pos->eval);
    #endif
    // Handle Draw or Mate
-   if(pos->halfmove_clock >= 100 || isInsufficient(pos) || isRepetition(td)) return 0;
+   if(isDraw(td)) return 0;
 
    if(q_ply >= MAX_QUIESCE_PLY){
       if(!hasLegalMove(pos))
