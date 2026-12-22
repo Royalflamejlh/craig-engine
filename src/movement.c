@@ -6,6 +6,7 @@
 #include "evaluator.h"
 #include "util.h"
 #include "hash.h"
+#include "transposition.h"
 #include "nnue/nnue.h"
 
 u16 generateLegalMoves(Position* position,  Move* moveList){
@@ -418,6 +419,8 @@ void _make_move(Position *pos,  Move move){
     if((prev_flags & W_SHORT_CASTLE) != (pos->flags & W_SHORT_CASTLE)) pos->hash = hash_update_castle(pos->hash, W_SHORT_CASTLE);
     if((prev_flags & B_LONG_CASTLE ) != (pos->flags & B_LONG_CASTLE )) pos->hash = hash_update_castle(pos->hash, B_LONG_CASTLE );
     if((prev_flags & B_SHORT_CASTLE) != (pos->flags & B_SHORT_CASTLE)) pos->hash = hash_update_castle(pos->hash, B_SHORT_CASTLE);
+
+    prefetch_tt(pos->hash);
 
     if(!turn) pos->fullmove_number++;
 

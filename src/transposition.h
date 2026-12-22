@@ -45,4 +45,12 @@ void tt_clear();
 void store_tt_entry(u64 hash, char depth, i32 eval, char node_type, Move move);
 
 TTEntryData get_tt_entry(u64 hash);
+
+extern TTEntry* table;
+extern u64 key_mask;
+
+// Starts loading the entry of a position that is about to be searched
+static inline void prefetch_tt(u64 hash){
+    __builtin_prefetch(&table[hash & key_mask]);
+}
 #endif
