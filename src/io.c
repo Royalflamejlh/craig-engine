@@ -70,9 +70,26 @@ static void processUCI(void) {
 }
 
 /*
+ * Makes sure no search uses the evaluation or the hash table, returns FALSE if
+ * one is still running
+ */
+static b32 idleForOption(const char* name) {
+    if(search_in_progress()){
+        printf("info string Warning: search running, ignoring %s.\n", name);
+        return FALSE;
+    }
+    // A finished search may still be unwinding, wait for it to let go
+    stopSearch();
+    join_search_threads();
+    return TRUE;
+}
+
+/*
  * Handles "setoption name <name> value <value>"
  */
 static void processSetOption(char* input) {
+    static b32 use_nnue = TRUE; // UseNNUE option, loading a net does not change it
+
     skipSpaces(&input);
     if(strncmp(input, "name", 4) != 0) return;
     input += 4;
@@ -85,7 +102,13 @@ static void processSetOption(char* input) {
         input += 5;
         skipSpaces(&input);
         if(*input == '\0') return;
+        if(!idleForOption("EvalFile")){
+            fflush(stdout);
+            return;
+        }
         if(nnue_load(trimWhitespace(input))){
+            nnue_active = use_nnue;
+            tt_clear(); // Holds scores of the old evaluation
             // The stored accumulator was built with the old weights
             ThreadData td = copy_global_td();
             nnue_refresh(&td.pos);
@@ -101,7 +124,13 @@ static void processSetOption(char* input) {
         if(strncmp(input, "value", 5) != 0) return;
         input += 5;
         skipSpaces(&input);
-        if(strncmp(input, "false", 5) == 0){
+        if(!idleForOption("UseNNUE")){
+            fflush(stdout);
+            return;
+        }
+        use_nnue = strncmp(input, "false", 5) != 0;
+        if(use_nnue != nnue_active) tt_clear(); // Holds scores of the old evaluation
+        if(!use_nnue){
             nnue_active = FALSE;
             printf("info string NNUE evaluation disabled\n");
         }
@@ -119,16 +148,7 @@ static void processSetOption(char* input) {
     else if(strncmp(input, "Hash", 4) == 0){
         i32 size_mb;
         if(parseSpinValue(input + 4, "Hash", 1, TT_MAX_MB, &size_mb)){
-            if(search_in_progress()){
-                printf("info string Warning: search running, ignoring Hash.\n");
-            }
-            else {
-                // A finished search may still be unwinding, wait for it to
-                // let go of the table
-                stopSearch();
-                join_search_threads();
-                if(init_tt(size_mb)) printf("info string Keeping the previous table\n");
-            }
+            if(idleForOption("Hash") && init_tt(size_mb)) printf("info string Keeping the previous table\n");
         }
         fflush(stdout);
     }
