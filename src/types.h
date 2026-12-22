@@ -317,6 +317,7 @@ typedef struct{
     u32 max_time;
     u32 rec_time;
     u8  can_shorten;
+    u8  infinite; // Only a stop may end the search
     u32 depth;
 } SearchParameters;
 

@@ -190,7 +190,7 @@ void processGoCommand(char* input) {
     u32 movestogo = 0;
     u8 infinite = FALSE;
 
-    SearchParameters params;
+    SearchParameters params = {0};
     params.depth = MAX_SEARCH_DEPTH;
 
     token = strtok_r(input, " ", &saveptr);
@@ -255,15 +255,16 @@ void processGoCommand(char* input) {
     }
 
     u8 has_clock = (wtime != 0) || (btime != 0) || (winc != 0) || (binc != 0);
-    if(movetime != 0){
-        params.max_time = movetime;
-        params.rec_time = movetime;
-        params.can_shorten = FALSE;
-    } else if(infinite == TRUE || !has_clock){
-        // Depth-only searches run like infinite: with no clock the timed
-        // branch computes rec_time 0 and the search stops after depth 1
+    params.infinite = infinite;
+    if(infinite == TRUE || (movetime == 0 && !has_clock)){
+        // Depth-only searches have no time limit either: with no clock the
+        // timed branch computes rec_time 0 and stops after depth 1
         params.rec_time = 0;
         params.max_time = 0;
+        params.can_shorten = FALSE;
+    } else if(movetime != 0){
+        params.max_time = movetime;
+        params.rec_time = movetime;
         params.can_shorten = FALSE;
     } else{
         params.max_time = calculate_max_search_time(wtime, winc, btime, binc, movestogo, copy_global_position().flags & WHITE_TURN);

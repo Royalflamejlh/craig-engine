@@ -229,7 +229,6 @@ void start_search_threads(){
     #ifdef DEBUG_PRINT
     printf("info string starting search threads\n");
     #endif
-    run_get_best_move = TRUE;
     for (i32 i = 0; i < MAX_THREADS; i++) helper_nodes[i].nodes = 0;
     for (i32 i = 0; i < thread_count; i++) {
         u32* thread_num = malloc(sizeof(u32));

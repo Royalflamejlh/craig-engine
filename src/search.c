@@ -94,7 +94,7 @@ u8 search_in_progress(void){
     return run_get_best_move && !search_finalized;
 }
 _Atomic volatile u8 can_shorten;           // Flag for if can leave before timer finishes
-_Atomic volatile u8 print_on_depth;        // Flag for whether or not to print when expected depth is reached
+_Atomic volatile u8 print_on_depth;        // Flag for whether or not to answer when expected depth is reached
 
 // Search Parameters
 _Atomic volatile u32 search_depth;
@@ -109,7 +109,7 @@ _Atomic volatile u64 start_time;
 void start_search(SearchParameters params){
     join_search_threads();
     is_searching   = FALSE; // Set up new search
-    print_on_depth = !params.max_time && params.depth != MAX_DEPTH;
+    print_on_depth = !params.infinite;
     print_pv_info  = FALSE;
     search_finalized = FALSE;
 
@@ -120,7 +120,8 @@ void start_search(SearchParameters params){
 
     craig_trace("start_search rec=%u max=%u depth=%u shorten=%d", params.rec_time, params.max_time, params.depth, params.can_shorten);
 
-    // With the game already over there is nothing to search, answer right away
+    // With the game already over there is nothing to search, answer right away.
+    // Even an infinite search does, GUIs would otherwise wait on a finished game
     Move legal[MAX_MOVES];
     Position pos = copy_global_position();
     if(generateLegalMoves(&pos, legal) == 0){
@@ -130,14 +131,16 @@ void start_search(SearchParameters params){
     seed_global_best_move(legal[0]);
 
     tt_new_search();
-    start_search_threads();
+    run_get_best_move = TRUE;
 
+    // Started before the threads, a search that ends at once must find it to stop it
     if(params.max_time){ // If a time has been set setup the timer (Under a second the timer will not have time to launch)
         #ifdef DEBUG
         printf("info string Starting timer with max time: %d\n", params.max_time);
         #endif
         startTimerThread(params.max_time);
     }
+    start_search_threads();
 }
 
 /*
@@ -319,7 +322,7 @@ i32 search_loop(ThreadData *td){
     }
 
     if(run_get_best_move && td->depth > search_depth && print_on_depth && try_finalize_search()){ // Print best move in the case we reached max depth
-        print_on_depth = FALSE;
+        stopTimerThread();
     }
     #ifdef DEBUG_PRINT
     printf("info string Completed search thread, freeing and exiting.\n");
