@@ -26,6 +26,31 @@ reads its default from there. The engine rejects a network of any other size wit
 `info string` naming both sizes. It then keeps the network it already had, or uses the
 classical evaluation if there is none. `embed` refuses a network that does not match.
 
+### Labels and scale
+Datagen labels positions with the classical evaluation unless `net` is given as a last
+argument. A network passes its own mistakes on to the next one, so only use `net` with one
+that `trainer/material_table.py` approves of. The limits on scores are in pawns of the
+labelling evaluation (`src/datagen.c`). Too tight limits drop every position with a piece
+more, and the network never learns what a piece is worth.
+
+Lines are `fen;score;result`, both for the side to move, with the result as 1, 0 or -1. It
+is missing when a game was cut off. The trainer also reads older `fen;score` files and does
+not use the result yet.
+
+A network outputs the units of its labels. Keep that at 1000 per pawn, the scale of the
+classical evaluation, the exchange values and the margins in `src/params.h`:
+- Classical labels already have it. For `net` labels, pass `--label-scale` with 1000
+  divided by the pawn value that datagen prints.
+- `rescale --net a.nnue --factor 0.5 --out b.nnue` changes the scale of a finished network,
+  to correct it or to try the search margins with another pawn value.
+- `NNUE_SCALE` (400) is a fixed point factor and has nothing to do with pawns.
+
+Check every new network before a match. The table shows what each piece is worth and should
+be near 1000, 3500, 3600, 5000 and 10000:
+```
+python3 trainer/material_table.py src/craig.engine --net data/new.nnue
+```
+
 ### Training a larger network
 Recommended: 512 hidden, on 20M positions at depth 5 to start with, growing towards 50M
 if validation loss is still improving. These are judgement calls, not tested results:
@@ -38,8 +63,6 @@ if validation loss is still improving. These are judgement calls, not tested res
 Run everything from the repository root. `data/` is ignored by git.
 ```
 # 1. Keep the current engine, as the data generator and as the match opponent.
-#    Do this BEFORE changing NNUE_HIDDEN: afterwards the embedded network no longer
-#    fits, and datagen would label positions with the classical evaluation.
 mkdir -p data
 (cd src && make l_release)
 cp src/craig.engine data/craig-256.engine
@@ -47,8 +70,7 @@ cp src/craig.engine data/craig-256.engine
 # 2. Generate 20 shards of 1M positions, 6 at a time. Each process uses a 256 MB hash
 #    table. Every shard needs its own seed. Rerunning a seed overwrites its shard, so
 #    add data later with new seeds (1021 1050, ...). An interrupted shard is usable.
-#    Each process must print "NNUE network loaded (embedded)"; data/ must not contain a
-#    craig.nnue, which would replace the embedded network.
+#    Each process must print "datagen labels: classical evaluation, 1000 per pawn".
 (cd data && seq 1001 1020 | xargs -P 6 -I{} nice -n 19 \
     ./craig-256.engine datagen 1000000 5 {} shard_{}.txt)
 # Optional: count positions that occur more than once (expect a small share)
@@ -62,6 +84,9 @@ nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
 nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
     --cache data/cache.npz --epochs 20 --hidden 256 --out data/net256.nnue
 
+#    Material check of the control; step 5 checks the 512 network
+python3 trainer/material_table.py data/craig-256.engine --net data/net256.nnue
+
 # 4. Embed and rebuild
 python3 trainer/train_nnue.py embed --net data/net512.nnue --out src/nnue/nnue_net.c
 (cd src && make l_release)
@@ -72,6 +97,8 @@ FEN="r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 python3 trainer/train_nnue.py check --net data/net512.nnue --fen "$FEN"
 (echo "position fen $FEN"; echo eval; sleep 1; echo quit) | data/craig-512.engine | grep "string eval"
 
+python3 trainer/material_table.py data/craig-512.engine
+
 # 6. Match test: an SPRT on the performance cores. There must be no craig.nnue in the
 #    repository root, both engines would try to load it.
 python3 test.py data/craig-512.engine data/craig-256.engine
@@ -80,17 +107,17 @@ To match test the 256 control, set `NNUE_HIDDEN` back to 256, then repeat steps 
 with `net256.nnue` and a different engine name. Commit `src/types.h` and
 `src/nnue/nnue_net.c` together, and only if the new network wins.
 
-Cost, from tiny samples on an M2 that was busy with other work (300 positions per depth,
-three training batches). Treat these as rough extrapolations:
-- Datagen: about 85 positions per CPU-second at depth 4 and 42 at depth 5. 20M positions
-  at depth 5 is therefore about 130 CPU-hours, divided by the number of processes.
+Cost, from tiny samples on an M2 that was busy with other work (5000 positions, three
+training batches). Treat these as rough extrapolations:
+- Datagen: about 85 positions per CPU-second at depth 5 with classical labels, measured
+  on the efficiency cores. 20M positions are therefore about 65 CPU-hours, divided by the
+  number of processes. The performance cores are faster.
 - Training at 512: about 15,000 positions per CPU-second, so 20 epochs of 20M is about
   7 CPU-hours. 256 takes roughly half of that.
 - Memory: 68 bytes per position for the dataset, 1.4 GB for 20M, plus working copies.
 
 Limits to know about:
-- Shards hold only the position and search score. Game results are not recorded, so
-  training on results would need a datagen change and new data.
+- Shards hold the game result, but the trainer does not mix it into the target yet.
 - Duplicate positions are not removed.
 - The last 1% of each shard is held out for validation, so games are not split between
   training and validation (except one per shard at the boundary).
