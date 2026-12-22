@@ -28,6 +28,13 @@
 */
 i32 main(i32 argc, char** argv) {
     u8 datagen_mode = argc >= 6 && strcmp(argv[1], "datagen") == 0;
+    // Training data gets classical labels unless told otherwise, a network
+    // would pass its own mistakes on to the next one
+    u8 classical_labels = datagen_mode && (argc < 7 || strcmp(argv[6], "classical") == 0);
+    if(datagen_mode && !classical_labels && strcmp(argv[6], "net") != 0){
+        printf("info string Unknown labels %s, use classical or net\n", argv[6]);
+        return -1;
+    }
 
     generateMasks();
     generateMagics();
@@ -43,14 +50,15 @@ i32 main(i32 argc, char** argv) {
     // A network next to the engine overrides the embedded one; without
     // either the classical evaluation is used. Load before init_globals
     // so the start position accumulator gets refreshed.
-    if(!nnue_load(NNUE_DEFAULT_FILE) && !nnue_load_embedded()){
+    if(!classical_labels && !nnue_load(NNUE_DEFAULT_FILE) && !nnue_load_embedded()){
         printf("info string No NNUE network found, using classical evaluation\n");
+        if(datagen_mode) return -1;
     }
 
     init_globals();
 
     if(datagen_mode){
-        // Usage: craig.engine datagen <positions> <depth> <seed> <outfile>
+        // Usage: craig.engine datagen <positions> <depth> <seed> <outfile> [classical|net]
         run_datagen(strtoull(argv[2], NULL, 10), atoi(argv[3]),
                     (u32)strtoul(argv[4], NULL, 10), argv[5]);
         tt_free();
