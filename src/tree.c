@@ -18,6 +18,7 @@
 #include "tables.h"
 #include "bitboard/bbutils.h"
 #include "params.h"
+#include "nnue/nnue.h"
 
 
 typedef enum searchs{
@@ -965,7 +966,12 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    u64 pieces = getPieces(pos, pos->flags & TURN_MASK);
    u8 can_null  = prunable && pieces && !isNull && depth > NULL_PRUNE_R + 1;
    u8 can_futil = prunable && depth == 1 && futilityAllowed(pos, beta-1) && size > PRUNE_MOVE_IDX + 1 && abs(beta) < (CHECKMATE_VALUE/2);
-   i32 static_eval = (can_null || can_futil) ? eval_position(pos) : 0;
+   u8 can_rfp   = prunable && depth <= RFP_DEPTH && futilityAllowed(pos, -beta) && abs(beta) < (CHECKMATE_VALUE/2);
+   i32 static_eval = (can_null || can_futil || can_rfp) ? eval_position(pos) : 0;
+
+   // Reverse futility pruning, far enough above beta near the leaves no reply
+   // is expected to bring the score back down
+   if(can_rfp && static_eval - (nnue_active ? RFP_MARGIN : RFP_MARGIN_CLASSICAL) * depth >= beta) return beta;
 
    //Null move prunin'
    if(can_null && static_eval >= (beta - NMR_MARGIN)){
