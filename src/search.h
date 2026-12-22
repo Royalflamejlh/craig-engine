@@ -8,4 +8,7 @@ void stopSearch(void);
 void wait_for_first_move(void);
 void exit_search();
 u8 try_finalize_search(void);
+void print_search_info(void);
+void lock_output(void);
+void unlock_output(void);
 u8 search_in_progress(void);

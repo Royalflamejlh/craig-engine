@@ -13,7 +13,6 @@ _Atomic volatile i32 best_move_found;
 
 // Signals
 _Atomic volatile i32 print_pv_info;
-_Atomic volatile i32 print_best_move;
 
 // Global Thread Data
 static ThreadData global_td;
@@ -38,7 +37,6 @@ void init_globals(){
     run_get_best_move = FALSE;
     best_move_found = FALSE;
     print_pv_info = FALSE;
-    print_best_move = FALSE;
 
     pthread_mutex_lock(&mutex_global_td);
     memset(&global_td, 0, sizeof(ThreadData));
@@ -72,9 +70,9 @@ void free_globals(){
  * Resets the global PV Data on a position change
  */
 static void reset_global_pv_data(){
+    pthread_mutex_lock(&mutex_global_PV);
     best_move_found = FALSE;
     print_pv_info = FALSE;
-    pthread_mutex_lock(&mutex_global_PV);
     global_sd.depth = 0;
     global_sd.best_move = NO_MOVE;
     global_sd.eval = 0;
@@ -119,10 +117,10 @@ u8 update_global_pv(u32 depth, Move* pv_array, i32 eval, SearchStats stats, u64 
     global_sd.best_move = pv_array[0];
     memcpy(global_sd.pv_array, pv_array, (MAX_DEPTH)*sizeof(Move));
 
-    pthread_mutex_unlock(&mutex_global_PV);
-
     best_move_found = TRUE; // Set flag that best move has been found
     print_pv_info = TRUE;   // Set flag to print new PV
+
+    pthread_mutex_unlock(&mutex_global_PV);
     return TRUE;
 }
 

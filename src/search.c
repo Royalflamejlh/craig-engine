@@ -29,12 +29,62 @@ _Atomic volatile u8 is_searching;          // Flag for if search loop is running
 // a second bestmove desynchronizes the UCI dialogue with the GUI.
 static _Atomic volatile u8 search_finalized = TRUE;
 
+// Held while writing search output, so that no info line can follow or
+// split a bestmove. May be taken while holding timer_mutex, not before it.
+static pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void lock_output(void){
+    pthread_mutex_lock(&output_mutex);
+}
+
+void unlock_output(void){
+    pthread_mutex_unlock(&output_mutex);
+}
+
 /*
- * Claims the right to finish the current search, returns TRUE for
- * exactly one caller per search
+ * Prints the last completed iteration if that has not happened yet and
+ * returns its best move. The caller holds output_mutex.
+ */
+static Move print_pending_info(void){
+    u8 pending = atomic_exchange(&print_pv_info, FALSE); // Cleared first, a newer iteration sets it again
+    SearchData data = get_global_pv_data();
+    if(data.pv_array){ // get_global_pv_data mallocs, guard failure
+        if(pending) printPVInfo(data);
+        free(data.pv_array);
+    }
+    return data.best_move;
+}
+
+/*
+ * Called from the output thread to report completed iterations
+ */
+void print_search_info(void){
+    if(!print_pv_info || search_finalized) return;
+    lock_output();
+    if(!search_finalized) print_pending_info();
+    unlock_output();
+}
+
+/*
+ * Ends the current search and prints its bestmove, returns TRUE for
+ * exactly one caller per search. The move is printed before returning,
+ * so whatever the caller does next cannot change or lose the answer.
  */
 u8 try_finalize_search(void){
-    return !atomic_exchange(&search_finalized, TRUE);
+    lock_output();
+    u8 claimed = !atomic_exchange(&search_finalized, TRUE);
+    if(claimed){
+        stopSearchThreads(); // Before the answer, the GUI may reply with a go at once
+        Move move = print_pending_info();
+        craig_trace("printing bestmove %d", move);
+        if(move != NO_MOVE) printBestMove(move);
+        else { // Checkmate or stalemate, there is no move to play
+            printf("bestmove (none)\n");
+            fflush(stdout);
+        }
+    }
+    unlock_output();
+    return claimed;
 }
 
 /*
@@ -60,6 +110,7 @@ void start_search(SearchParameters params){
     join_search_threads();
     is_searching   = FALSE; // Set up new search
     print_on_depth = !params.max_time && params.depth != MAX_DEPTH;
+    print_pv_info  = FALSE;
     search_finalized = FALSE;
 
     search_depth = params.depth;
@@ -73,7 +124,7 @@ void start_search(SearchParameters params){
     Move legal[MAX_MOVES];
     Position pos = copy_global_position();
     if(generateLegalMoves(&pos, legal) == 0){
-        if(try_finalize_search()) print_best_move = TRUE;
+        try_finalize_search();
         return;
     }
     seed_global_best_move(legal[0]);
@@ -90,7 +141,8 @@ void start_search(SearchParameters params){
 }
 
 /*
- * Called from the timer thread when the search times out
+ * Called from the timer thread when the search times out, with timer_mutex
+ * held so that a stopped timer can never reach a later search
  */
 void search_timed_out(void){
     if(best_move_found == FALSE){
@@ -105,9 +157,7 @@ void search_timed_out(void){
         #ifdef DEBUG_PRINT
         printf("info string Max time hit stopping search\n");
         #endif
-        craig_trace("timer fired: stopping search");
-        stopSearchThreads();
-        print_best_move = TRUE;
+        craig_trace("timer fired: stopped search");
     }
     else{
         craig_trace("timer fired: nothing to do");
@@ -115,14 +165,17 @@ void search_timed_out(void){
 }
 
 /*
- * Stops the search and prints the best move
+ * Stops the search without an answer, try_finalize_search gives one
  * Called from the IO Thread
  */
 void stopSearch(){
     #ifdef DEBUG_PRINT
     printf("info string Stop search called, stopping search and timer threads\n");
     #endif
+    lock_output();
+    search_finalized = TRUE;
     stopSearchThreads();
+    unlock_output();
     stopTimerThread();
     #ifdef DEBUG_PRINT
     printf("info string Stop search completed, search and timer threads closed\n");
@@ -260,8 +313,6 @@ i32 search_loop(ThreadData *td){
         if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= (search_time) / 2)
             && try_finalize_search()){ // If over 50% of the time has elapsed we stop the search
             stopTimerThread();
-            run_get_best_move = FALSE;
-            print_best_move = TRUE;
             break;
         }
         td->depth++;
@@ -269,8 +320,6 @@ i32 search_loop(ThreadData *td){
 
     if(run_get_best_move && td->depth > search_depth && print_on_depth && try_finalize_search()){ // Print best move in the case we reached max depth
         print_on_depth = FALSE;
-        run_get_best_move = FALSE; // Stops the helpers
-        print_best_move = TRUE;
     }
     #ifdef DEBUG_PRINT
     printf("info string Completed search thread, freeing and exiting.\n");

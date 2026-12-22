@@ -78,8 +78,6 @@ void* timerThreadFunction(void* args_ptr) {
         result = pthread_cond_timedwait(&timer_cond, &timer_mutex, &ts);
     }
     timed_out = (result == ETIMEDOUT) && (timer_generation == args.generation);
-    pthread_mutex_unlock(&timer_mutex);
-
 
     if(timed_out){ // Call the print function after waking up
         #ifdef DEBUG
@@ -88,6 +86,7 @@ void* timerThreadFunction(void* args_ptr) {
         #endif
         search_timed_out();
     }
+    pthread_mutex_unlock(&timer_mutex);
 
     #ifdef DEBUG
     printf("info string timer thread function finished\n");

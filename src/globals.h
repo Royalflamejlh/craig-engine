@@ -11,7 +11,6 @@ extern _Atomic volatile i32 best_move_found;
 
 //Print Signals
 extern _Atomic volatile i32 print_pv_info;
-extern _Atomic volatile i32 print_best_move;
 
 void init_globals();
 void free_globals();

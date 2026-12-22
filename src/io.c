@@ -139,8 +139,10 @@ static void processSetOption(char* input) {
 }
 
 static void processIsReady(void) {
+    lock_output(); // Can arrive during a search, do not split an info line
     printf("readyok\r\n");
     fflush(stdout);
+    unlock_output();
 }
 
 static void processMoves(char* str) {
@@ -373,10 +375,9 @@ static i32 processInput(char* input){
         #endif
         // Only answer with a bestmove if a search was actually running and
         // nothing else (timer, soft stop) already claimed the announcement
-        u8 was_searching = run_get_best_move;
         wait_for_first_move();
+        if(run_get_best_move) try_finalize_search();
         stopSearch();
-        if(was_searching && try_finalize_search()) print_best_move = TRUE;
     }
     else if (strncmp(input, "quit", 4) == 0){
         printf("info string Closing Engine\n");
@@ -468,25 +469,8 @@ i32 inputLoop(){
 
 i32 outputLoop(){
     while(run_program){
-        if(print_pv_info){
-            SearchData data = get_global_pv_data();
-            if(data.pv_array){ // get_global_pv_data mallocs, guard failure
-                printPVInfo(data);
-                free(data.pv_array);
-            }
-            print_pv_info = FALSE;
-        }
-        if(print_best_move){
-            Move move = get_global_best_move();
-            craig_trace("printing bestmove %d", move);
-            if(move != NO_MOVE) printBestMove(move);
-            else { // Checkmate or stalemate, there is no move to play
-                printf("bestmove (none)\n");
-                fflush(stdout);
-            }
-            print_best_move = FALSE;
-        }
-        usleep(1000); // Poll the print flags without pegging a core
+        print_search_info();
+        usleep(1000); // Poll for new info without pegging a core
     }
     return 0;
 }
