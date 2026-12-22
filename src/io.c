@@ -276,12 +276,19 @@ static void skipSpaces(char** input){
     while(**input == ' ') (*input)++;
 }
 
-// Nothing in the engine works without exactly one king per side
+// Nothing in the engine works without exactly one king per side. Follows
+// fen_to_position, which leaves out pieces that are not on the board
 static b32 hasBothKings(const char* fen){
-    i32 white = 0, black = 0;
+    i32 white = 0, black = 0, square = 56;
     for(; *fen && *fen != ' '; fen++){
-        white += *fen == 'K';
-        black += *fen == 'k';
+        if(*fen == '/') square -= 16;
+        else if(*fen >= '1' && *fen <= '8') square += *fen - '0';
+        else if(square < 0 || square > 63) break;
+        else {
+            white += *fen == 'K';
+            black += *fen == 'k';
+            square++;
+        }
     }
     return white == 1 && black == 1;
 }
