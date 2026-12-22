@@ -237,19 +237,8 @@ u64 pawnAttacks(u64 square, char turn){
 
 
 u64 getPawnAttacks(u64 pawns, char turn){
-    u64 moves = 0ULL;
-    i32 pawn_mask_idx = (turn & TURN_MASK) ? 0 : 4;
-
-    while (pawns) {
-        i32 square = getlsb(pawns);
-
-        moves |= pawnMoves[square][pawn_mask_idx + 2];
-        moves |= pawnMoves[square][pawn_mask_idx + 3];
-
-        pawns &= pawns - 1;
-    }
-
-    return moves;
+    if(turn & TURN_MASK) return noWeOne(pawns) | noEaOne(pawns);
+    return soWeOne(pawns) | soEaOne(pawns);
 }
 
 u64 getPawnMovesAppend(u64 pawns, u64 ownPieces, u64 oppPieces,  u64 enPassant, char flags, Move* moveList, i32* idx) {

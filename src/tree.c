@@ -220,7 +220,18 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
    }
 
    i32 maxVal = moveVals[i] + getHistoryScore(&td->history, td->pos.flags, moveList[i]);
-   for (u32 j = i + 1; j < size; j++) {
+   // Every move is only evaluated once a full pass found no TT move ahead, so
+   // from there on it is enough to compare
+   b32 evaluated = evalIdx >= size;
+   for (u32 j = i + 1; evaluated && j < size; j++) {
+      if(moveVals[j] + HISTORY_MAX <= maxVal) continue; // No history score could make up for it
+      i32 val = moveVals[j] + getHistoryScore(&td->history, td->pos.flags, moveList[j]);
+      if (val > maxVal) {
+         maxVal = val;
+         maxIdx = j;
+      }
+   }
+   for (u32 j = i + 1; !evaluated && j < size; j++) {
       if(moveList[j] == ttMove){ // If the move is in the TT sort immediately
          maxIdx = j;
          moveVals[j] = TT_MOVE_BONUS;
