@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "search.h"
 #include <stdatomic.h>
 
 #define MAX_THREADS 64 // Upper limit of the Threads option
@@ -17,6 +18,7 @@ static inline void count_node(ThreadData *td){
         _Atomic u64 *nodes = &helper_nodes[td->thread_num].nodes;
         atomic_store_explicit(nodes, atomic_load_explicit(nodes, memory_order_relaxed) + 1, memory_order_relaxed);
     }
+    else if(node_limit) check_node_limit(td);
 }
 
 i32 startTimerThread(i64 durationInSeconds);

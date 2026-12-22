@@ -319,6 +319,7 @@ typedef struct{
     u8  can_shorten;
     u8  infinite; // Only a stop may end the search
     u32 depth;
+    u64 nodes;    // 0 without a node limit
 } SearchParameters;
 
 typedef enum {

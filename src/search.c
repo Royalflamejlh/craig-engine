@@ -100,6 +100,8 @@ _Atomic volatile u8 print_on_depth;        // Flag for whether or not to answer 
 _Atomic volatile u32 search_depth;
 _Atomic volatile u32 search_time;
 _Atomic volatile u64 start_time;
+u64 node_limit;             // Only changes between searches
+static u64 completed_nodes; // Nodes of the finished iterations, only used by the main search thread
 
 /*
 * Starts the search threads
@@ -114,6 +116,8 @@ void start_search(SearchParameters params){
     search_finalized = FALSE;
 
     search_depth = params.depth;
+    node_limit   = params.nodes;
+    completed_nodes = 0;
     search_time  = params.rec_time;
     start_time   = millis();
     can_shorten  = params.can_shorten;
@@ -165,6 +169,22 @@ void search_timed_out(void){
     else{
         craig_trace("timer fired: nothing to do");
     }
+}
+
+/*
+ * Ends the search once all threads together used up the node limit
+ * Called from the main search thread for every node
+ */
+void check_node_limit(ThreadData *td){
+    u64 nodes = completed_nodes + td->stats.node_count;
+    if(td->stats.node_count % NODE_CHECK_INTERVAL == 0) nodes += get_helper_nodes();
+    if(nodes < node_limit) return;
+
+    if(best_move_found == FALSE){ // Finish the first iteration, as when the time is up
+        search_time = 0;
+        can_shorten = TRUE;
+    }
+    else if(run_get_best_move && try_finalize_search()) stopTimerThread();
 }
 
 /*
@@ -284,6 +304,7 @@ i32 search_loop(ThreadData *td){
         if(td->depth >= 2) td->avg_eval = (td->found_eval[td->depth-1] + td->found_eval[td->depth-2]) / 2;
         u64 helper_start = get_helper_nodes();
         td->found_eval[td->depth] = search_tree(td); // Run Search
+        completed_nodes += td->stats.node_count;
         td->stats.node_count += get_helper_nodes() - helper_start;
         if(abs(td->found_eval[td->depth]) > CHECKMATE_VALUE && best_move_found){
             // A saturated search bound is not a mate score. Keep the

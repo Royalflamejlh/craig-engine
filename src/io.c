@@ -15,6 +15,7 @@
 #include "threads.h"
 #include "transposition.h"
 #include "evaluator.h"
+#include "params.h"
 #include "nnue/nnue.h"
 
 static char isNullMove(char* moveStr){
@@ -188,6 +189,7 @@ void processGoCommand(char* input) {
     u32 binc = 0;
     u32 movetime = 0;
     u32 movestogo = 0;
+    u8 has_clock = FALSE; // A clock can be present and zero
     u8 infinite = FALSE;
 
     SearchParameters params = {0};
@@ -203,26 +205,30 @@ void processGoCommand(char* input) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
                 wtime = parseTimeToken(token);
+                has_clock = TRUE;
             }
         } else if (strcmp(token, "winc") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
                 winc = parseTimeToken(token);
+                has_clock = TRUE;
             }
         } else if (strcmp(token, "btime") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
                 btime = parseTimeToken(token);
+                has_clock = TRUE;
             }
         } else if (strcmp(token, "binc") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
                 binc = parseTimeToken(token);
+                has_clock = TRUE;
             }
         } else if (strcmp(token, "movetime") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
             if (token != NULL) {
-                movetime = parseTimeToken(token);
+                movetime = MAX(parseTimeToken(token), 1);
             }
         } else if (strcmp(token, "movestogo") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
@@ -236,6 +242,21 @@ void processGoCommand(char* input) {
                 if(depth < 1) depth = 1;
                 if(depth > MAX_SEARCH_DEPTH) depth = MAX_SEARCH_DEPTH;
                 params.depth = (u32)depth;
+            }
+        }else if (strcmp(token, "nodes") == 0) {
+            token = strtok_r(NULL, " ", &saveptr);
+            if (token != NULL) {
+                long long nodes = atoll(token);
+                params.nodes = nodes > 0 ? (u64)nodes : 1;
+            }
+        }else if (strcmp(token, "mate") == 0) {
+            token = strtok_r(NULL, " ", &saveptr);
+            if (token != NULL) {
+                // The mate is on ply 2n - 1
+                long moves = atol(token);
+                if(moves < 1) moves = 1;
+                if(moves > MAX_SEARCH_DEPTH) moves = MAX_SEARCH_DEPTH;
+                params.depth = MIN(params.depth, 2 * (u32)moves - 1 + MATE_DEPTH_MARGIN);
             }
         }else if (strcmp(token, "perft") == 0) {
             token = strtok_r(NULL, " ", &saveptr);
@@ -254,11 +275,10 @@ void processGoCommand(char* input) {
         token = strtok_r(NULL, " ", &saveptr);
     }
 
-    u8 has_clock = (wtime != 0) || (btime != 0) || (winc != 0) || (binc != 0);
     params.infinite = infinite;
+    if(infinite) params.nodes = 0;
     if(infinite == TRUE || (movetime == 0 && !has_clock)){
-        // Depth-only searches have no time limit either: with no clock the
-        // timed branch computes rec_time 0 and stops after depth 1
+        // Searches limited by depth or nodes only have no time limit either
         params.rec_time = 0;
         params.max_time = 0;
         params.can_shorten = FALSE;

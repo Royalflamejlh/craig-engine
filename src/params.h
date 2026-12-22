@@ -28,6 +28,8 @@ static const u32 END_GAME_PIECES        = 16;   // Pieces left to count as late 
  */
 static const real64 SEARCH_REDUCTION_LEVEL = 0.75; // How much time is reduced when search finds move to reduce time on
 static const real64 SEARCH_EXTENSION_LEVEL = 1.5;  // How much time is expanded when search finds move to extend time on
+static const u32 MATE_DEPTH_MARGIN     = 4;    // Plies searched past the length of the mate asked for, reductions hide it at first
+static const u32 NODE_CHECK_INTERVAL   = 64;   // How often the helpers' nodes are added up under a node limit
 
 /**
  * Move Ordering Parameters
