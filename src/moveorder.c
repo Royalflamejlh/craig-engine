@@ -109,7 +109,8 @@ i32 eval_move(Move move, Position* pos){
  * seeVals receives the plain SEE of normal captures and 0 for every other
  * move. En passant and promotion captures are left at 0 on purpose: a pawn
  * is the attacker, so they never lose material, and see() does not model the
- * promoted piece or the file opened by en passant.
+ * promoted piece or the file opened by en passant. Quiet promotions are left
+ * at 0 as well, they risk no more than the pawn.
  */
 void eval_movelist(Position* pos, Move* moveList, i32* moveVals, i32* seeVals, i32 size){
     for(i32 i = 0; i < size; i++){
@@ -153,6 +154,18 @@ void eval_movelist(Position* pos, Move* moveList, i32* moveVals, i32* seeVals, i
                 seeVals[i] = see(pos, to_sq, to_piece_i, fr_sq, fr_piece_i);
                 moveVals[i] += seeVals[i];
                 moveVals[i] += PST[phase][to_piece_i][to_sq];
+                break;
+            case QUEEN_PROMOTION:
+                moveVals[i] += MoveQueenValue;
+                break;
+            case ROOK_PROMOTION:
+                moveVals[i] += MoveRookValue;
+                break;
+            case BISHOP_PROMOTION:
+                moveVals[i] += MoveBishopValue;
+                break;
+            case KNIGHT_PROMOTION:
+                moveVals[i] += MoveKnightValue;
                 break;
             default:
                 break;

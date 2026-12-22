@@ -362,9 +362,9 @@ u64 getPawnThreatMovesAppend(u64 pawns, u64 ownPieces, u64 oppPieces,  u64 enPas
         char promotion = turn ? (rank == 6) : (rank == 1);
         char can_double = turn ? (rank == 1) : (rank == 6);
 
-        //Single Step
+        //Single Step (Promotions are always threats, only to queen and knight)
         occ = (oppPieces | ownPieces) & pawnMoves[square][pawn_mask_idx + 0];
-        if(!occ) q_moves |= (pawnMoves[square][pawn_mask_idx + 0] & check_squares);
+        if(!occ) q_moves |= (pawnMoves[square][pawn_mask_idx + 0] & (promotion ? ~(0x0ULL) : check_squares));
         
         //Double Step
         if(occ == 0 && can_double){
@@ -393,10 +393,6 @@ u64 getPawnThreatMovesAppend(u64 pawns, u64 ownPieces, u64 oppPieces,  u64 enPas
             if (promotion) {
                 Move baseMove = create_move(square, move_sq, QUIET);
                 moveList[*idx] = SET_QUEEN_PROMOTION(baseMove);
-                (*idx)++;
-                moveList[*idx] = SET_ROOK_PROMOTION(baseMove);
-                (*idx)++;
-                moveList[*idx] = SET_BISHOP_PROMOTION(baseMove);
                 (*idx)++;
                 moveList[*idx] = SET_KNIGHT_PROMOTION(baseMove);
                 (*idx)++;
