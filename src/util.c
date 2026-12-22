@@ -575,6 +575,15 @@ void craig_trace(const char* fmt, ...){
 }
 
 /*
+ * Keeps a time limit below what is left on the clock. The increment is only
+ * added after the move, so it cannot be spent on it.
+ */
+static u32 clamp_to_clock(u32 limit, u32 remaining){
+    u32 usable = remaining > 2 * CLOCK_MARGIN_MS ? remaining - CLOCK_MARGIN_MS : remaining / 2;
+    return MAX(MIN(limit, usable), 1); // 0 would mean no limit
+}
+
+/*
  * Returns the recommended search time
  */
 u32 calculate_rec_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 moves_remain, u8 turn){
@@ -587,12 +596,14 @@ u32 calculate_rec_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 move
         time = btime + binc;
         advantage = (i64)btime - (i64)wtime;
     }
-    if(moves_remain) return MAX(time / moves_remain, 1); // 0 would mean no limit
-    if(time <= 10) return 1;
-    if(time <= 100) return 20;
-    if(time <= 1000) return 200;
-    if(advantage >  0) return ((time) / 10);
-    return (time / 20);
+    u32 rec;
+    if(moves_remain) rec = time / moves_remain;
+    else if(time <= 10) rec = 1;
+    else if(time <= 100) rec = 20;
+    else if(time <= 1000) rec = 200;
+    else if(advantage > 0) rec = time / 10;
+    else rec = time / 20;
+    return clamp_to_clock(rec, turn ? wtime : btime);
 }
 
 /*
@@ -605,19 +616,19 @@ u32 calculate_max_search_time(u32 wtime, u32 winc, u32 btime, u32 binc, u32 move
     } else{
         time = btime + binc;
     }
-    if(moves_remain) return MAX(time / moves_remain, 1);
+    u32 remaining = turn ? wtime : btime;
+    if(moves_remain) return clamp_to_clock(time / moves_remain, remaining);
     u32 max = (time / 5) + 1;
     // With a low clock the old bound settles at spending one increment
     // per move, hovering just above the flag where any output or
     // scheduling latency loses on time. Spend under the increment
     // instead so the clock climbs back to a safe cushion.
-    u32 remaining = turn ? wtime : btime;
     u32 inc       = turn ? winc  : binc;
     if(remaining < 1000){
         u32 rebuild = (inc / 2) + (remaining / 20) + 1;
         max = MIN(max, rebuild);
     }
-    return max;
+    return clamp_to_clock(max, remaining);
 }
 
 /**

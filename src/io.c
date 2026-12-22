@@ -197,7 +197,7 @@ get_next_token:
 // which must not wrap around when stored unsigned
 static u32 parseTimeToken(const char* token){
     long value = atol(token);
-    return value > 0 ? (u32)value : 0;
+    return value > 0 ? (u32)MIN(value, INT32_MAX) : 0; // A clock and its increment add up in a u32
 }
 
 void processGoCommand(char* input) {
