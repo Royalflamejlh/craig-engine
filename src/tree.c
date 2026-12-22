@@ -616,6 +616,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
 
    Move bestMove = NO_MOVE;
    i32 bestScore = MIN_EVAL;
+   b32 futil_pruned = FALSE;
    u8 exact = FALSE;
    u32 evalIdx = 0; // Used for select sort
    Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
@@ -636,6 +637,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       if( prunable_move && depth == 1 && abs(alpha) < (CHECKMATE_VALUE/2) && abs(beta) < (CHECKMATE_VALUE/2)){ // Futility Pruning
          if(static_eval + moveVals[i] < alpha - PV_FUTIL_MARGIN){ 
             unmake_move(td, moveList[i]);
+            futil_pruned = TRUE;
             #ifdef DEBUG
             debug[PVS][NODE_PRUNED_FUTIL]++;
             if(!compare_positions(&td->pos, &prev_pos)){
@@ -729,7 +731,9 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
       // PV Node (exact value)
       store_tt_entry(pos->hash, depth, eval_to_tt(alpha, ply), PV_NODE, td->pv_array[ply]);
    } else {
-      // ALL Node (upper bound)
+      // ALL Node (upper bound). Pruned moves were only assumed to stay at or
+      // below alpha, so a tighter score from the others does not cover them
+      if(futil_pruned) bestScore = alpha;
       store_tt_entry(pos->hash, depth, eval_to_tt(bestScore, ply), ALL_NODE, bestMove);
    }
    #ifdef DEBUG

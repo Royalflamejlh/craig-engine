@@ -12,6 +12,11 @@ enum {
     ALL_NODE = 3,
 
     TT_ROTATION = 3,
+
+    // The upper bits of node_type hold the search that stored the entry
+    TT_NODE_TYPE_MASK = 0x03,
+    TT_AGE_STEP       = 0x04,
+    TT_AGE_MASK       = 0xFC,
 };
 
 #pragma pack(1)
@@ -42,6 +47,7 @@ _Static_assert(sizeof(TTEntryFields) == 8, "Size of TTEntryFields is not 64 bits
 i32 init_tt(i32 size_mb);
 i32 tt_free();
 void tt_clear();
+void tt_new_search(); // Lets results of earlier searches be replaced
 void store_tt_entry(u64 hash, char depth, i32 eval, char node_type, Move move);
 
 TTEntryData get_tt_entry(u64 hash);

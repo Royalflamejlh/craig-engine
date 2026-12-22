@@ -3,6 +3,7 @@
 #include "bitboard/bbutils.h"
 #include "movement.h"
 #include "threads.h"
+#include "transposition.h"
 #include "globals.h"
 #include "tree.h"
 #include "evaluator.h"
@@ -77,6 +78,7 @@ void start_search(SearchParameters params){
     }
     seed_global_best_move(legal[0]);
 
+    tt_new_search();
     start_search_threads();
 
     if(params.max_time){ // If a time has been set setup the timer (Under a second the timer will not have time to launch)

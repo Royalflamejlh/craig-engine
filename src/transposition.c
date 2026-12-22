@@ -11,6 +11,7 @@
 
 TTEntry* table = NULL;
 u64 key_mask = 0;
+static u8 tt_age = 0; // Only changes between searches
 
 /*
  * (Re)allocates the table, rounding down to a power of two. Must not be called
@@ -62,42 +63,58 @@ void tt_clear(){
     memset(table, 0, (key_mask+1)*sizeof(TTEntry));
 }
 
+void tt_new_search(){
+    tt_age += TT_AGE_STEP;
+}
+
 TTEntryData get_tt_entry(u64 hash){
     TTEntryData tt_data;
-    TTEntry tt_entry;
     for(i32 i = 0; i < TT_ROTATION; i++){
-        u64 key = (hash + i) & key_mask;
-        tt_entry.data = atomic_load(&table[key].data);
-        tt_entry.hash = atomic_load(&table[key].hash);
-        if((tt_entry.data ^ tt_entry.hash) == hash){
-            tt_data.data = tt_entry.data;
+        TTEntry* entry = &table[(hash + i) & key_mask];
+        tt_data.data = atomic_load_explicit(&entry->data, memory_order_relaxed);
+        if(tt_data.data && (tt_data.data ^ atomic_load_explicit(&entry->hash, memory_order_relaxed)) == hash){
+            tt_data.fields.node_type &= TT_NODE_TYPE_MASK;
             return tt_data;
-        }   
+        }
     }
     tt_data.data = 0;
     return tt_data;
 }
 
+/*
+ * A position only ever has one entry, so the slot that already holds it is
+ * reused. Otherwise the entry worth the least makes room: an empty one, then
+ * one from an earlier search, then the shallowest.
+ */
 void store_tt_entry(u64 hash, char depth, i32 eval, char node_type, Move move){
-    TTEntryData tt_data;
+    TTEntry* target = NULL;
+    i32 target_worth = 0;
     for(i32 i = 0; i < TT_ROTATION; i++){
-        u64 key = (hash + i) & key_mask;
-        tt_data.data = atomic_load(&table[key].data);
-        if(node_type != PV_NODE && (tt_data.fields.node_type == PV_NODE)){
-            continue;
+        TTEntry* entry = &table[(hash + i) & key_mask];
+        TTEntryData old;
+        old.data = atomic_load_explicit(&entry->data, memory_order_relaxed);
+        if(old.data && (old.data ^ atomic_load_explicit(&entry->hash, memory_order_relaxed)) == hash){
+            b32 current = (old.fields.node_type & TT_AGE_MASK) == tt_age;
+            u8 old_type = old.fields.node_type & TT_NODE_TYPE_MASK;
+            // Keep deeper results, and exact ones over bounds of the same depth
+            if(current && (depth < old.fields.depth ||
+              (depth == old.fields.depth && old_type == PV_NODE && node_type != PV_NODE))) return;
+            if(move == NO_MOVE) move = old.fields.move;
+            target = entry;
+            break;
         }
-        if(depth < tt_data.fields.depth){
-            continue;
+        i32 worth = old.data == 0 ? -1 : old.fields.depth;
+        if(old.data && (old.fields.node_type & TT_AGE_MASK) == tt_age) worth += 256;
+        if(target == NULL || worth < target_worth){
+            target = entry;
+            target_worth = worth;
         }
-        tt_data.fields.eval = eval;
-        tt_data.fields.depth = depth;
-        tt_data.fields.move = move;
-        tt_data.fields.node_type = node_type;
-        hash ^= tt_data.data;
-        atomic_store(&table[key].data, tt_data.data);
-        atomic_store(&table[key].hash, hash);
-        return;
     }
+    TTEntryData tt_data;
+    tt_data.fields.eval = eval;
+    tt_data.fields.depth = depth;
+    tt_data.fields.move = move;
+    tt_data.fields.node_type = (u8)node_type | tt_age;
+    atomic_store_explicit(&target->data, tt_data.data, memory_order_relaxed);
+    atomic_store_explicit(&target->hash, hash ^ tt_data.data, memory_order_relaxed);
 }
-
-    

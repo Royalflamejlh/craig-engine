@@ -287,7 +287,7 @@ static i32 processInput(char* input){
         input += 3;
         if(strncmp(input, "newgame", 7) == 0){
             // Entries (and their stored mate distances) from the previous
-            // game are stale; there is no aging so clear the table
+            // game are stale, and aging only decides what to replace
             stopSearch();
             join_search_threads();
             tt_clear();
