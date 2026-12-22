@@ -48,6 +48,16 @@ static i32 label_pawn_value(void){
     return sum / 8;
 }
 
+// A recorded position, kept until the game's result is known
+typedef struct {
+    char fen[128];
+    i32 score;
+    u8 turn;
+} DatagenEntry;
+
+// White's view of a finished game
+#define RESULT_UNKNOWN 2
+
 /*
  * Plays random moves from the start position, returns FALSE when the
  * opening ended the game early
@@ -84,7 +94,10 @@ void run_datagen(u64 target_positions, i32 depth, u32 seed, const char* outpath)
     run_get_best_move = TRUE;
 
     ThreadData* td = malloc(sizeof(ThreadData));
-    if(td == NULL){
+    DatagenEntry* entries = malloc(DATAGEN_MAX_GAME_PLY * sizeof(DatagenEntry));
+    if(td == NULL || entries == NULL){
+        free(td);
+        free(entries);
         fclose(out);
         return;
     }
@@ -101,13 +114,21 @@ void run_datagen(u64 target_positions, i32 depth, u32 seed, const char* outpath)
         games++;
 
         i32 lopsided_plies = 0;
+        i32 entry_count = 0;
+        // Stays unknown when the game hits the ply limit or the data is complete
+        i32 result = RESULT_UNKNOWN;
         for(i32 ply = 0; ply < DATAGEN_MAX_GAME_PLY && written < target_positions; ply++){
             Move move_list[MAX_MOVES];
             i32 move_count = generateLegalMoves(&td->pos, move_list);
-            if(move_count == 0) break;
-            if(td->pos.halfmove_clock >= 100) break;
-            if(isInsufficient(&td->pos)) break;
-            if(isRepetition(td)) break;
+            i32 white_view = td->pos.flags & WHITE_TURN ? 1 : -1;
+            if(move_count == 0){
+                result = td->pos.flags & IN_CHECK ? -white_view : 0;
+                break;
+            }
+            if(td->pos.halfmove_clock >= 100 || isInsufficient(&td->pos) || isRepetition(td)){
+                result = 0;
+                break;
+            }
 
             // The search walks the position and undo stack, restore both
             memset(td->pv_array, 0, sizeof(td->pv_array));
@@ -123,16 +144,20 @@ void run_datagen(u64 target_positions, i32 depth, u32 seed, const char* outpath)
             if(ply == 0 && abs(score) > DATAGEN_OPENING_CAP * pawn) break;
 
             lopsided_plies = abs(score) >= DATAGEN_ADJUDICATE * pawn ? lopsided_plies + 1 : 0;
-            if(lopsided_plies >= 2) break;
+            if(lopsided_plies >= 2){
+                result = score > 0 ? white_view : -white_view;
+                break;
+            }
 
             // Record quiet positions only: not in check, no capture or
             // promotion pending, score inside a sane band
             if(!(td->pos.flags & IN_CHECK)
                 && GET_FLAGS(best) <= DOUBLE_PAWN_PUSH
                 && abs(score) < DATAGEN_MAX_SCORE * pawn){
-                char fen[128];
-                PositionToFen(td->pos, fen);
-                fprintf(out, "%s;%d\n", fen, score);
+                DatagenEntry* entry = &entries[entry_count++];
+                PositionToFen(td->pos, entry->fen);
+                entry->score = score;
+                entry->turn = td->pos.flags & TURN_MASK;
                 written++;
                 if(written % 20000 == 0){
                     double elapsed = (double)(millis() - start_millis) / 1000.0;
@@ -145,9 +170,16 @@ void run_datagen(u64 target_positions, i32 depth, u32 seed, const char* outpath)
 
             make_move(td, best);
         }
+
+        for(i32 i = 0; i < entry_count; i++){
+            fprintf(out, "%s;%d", entries[i].fen, entries[i].score);
+            if(result != RESULT_UNKNOWN) fprintf(out, ";%d", entries[i].turn ? result : -result);
+            fprintf(out, "\n");
+        }
     }
 
     free(td);
+    free(entries);
     fclose(out);
     printf("info string datagen finished: %" PRIu64 " positions from %" PRIu64 " games written to %s\n",
         written, games, outpath);
