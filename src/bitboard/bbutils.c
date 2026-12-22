@@ -92,11 +92,13 @@ Position fen_to_position(char* FEN) {
         i32 file = *FEN - 'a'; // Convert file character to 0-7
         i32 rank = *(FEN + 1) - '1'; // Convert rank character to 0-7
         i32 en_passant_square = rank * 8 + file;
-        // Like a move does, only keep it when there is a pawn to take and one to take it
+        // Like a move does, only keep it when a pawn just passed it and another can take there
         i32 turn = pos.flags & WHITE_TURN;
         if(file >= 0 && file < 8 && rank == (turn ? 5 : 2)){
             u64 pushed = 1ULL << (turn ? en_passant_square - 8 : en_passant_square + 8);
-            if((pushed & pos.pawn[!turn]) && ((eastOne(pushed) | westOne(pushed)) & pos.pawn[turn])){
+            u64 passed = (1ULL << en_passant_square) | (turn ? pushed << 16 : pushed >> 16);
+            if((pushed & pos.pawn[!turn]) && !(passed & (pos.color[0] | pos.color[1]))
+               && ((eastOne(pushed) | westOne(pushed)) & pos.pawn[turn])){
                 updateBit(&pos.en_passant, en_passant_square);
             }
         }
