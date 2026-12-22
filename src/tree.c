@@ -209,7 +209,7 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
       return MAX(evalIdx, i + 1);
    }
 
-   if(i <= evalIdx){
+   if(i >= evalIdx){
       moveVals[i] = eval_move(moveList[i], &td->pos);
       if(GET_FLAGS(moveList[i]) & (CAPTURE | PROMOTION)){
          moveVals[i] += CAPTURE_MOVE_BONUS;
@@ -238,7 +238,7 @@ u32 select_sort(ThreadData *td, u32 i, u32 evalIdx, Move *moveList, i32 *moveVal
          break;
       }
 
-      if(j <= evalIdx){ // If the move hasn't been evaluated yet calculate score
+      if(j >= evalIdx){ // If the move hasn't been evaluated yet calculate score
          moveVals[j] = eval_move(moveList[j], &td->pos);
          if(GET_FLAGS(moveList[j]) & (CAPTURE | PROMOTION)){
             moveVals[j] += CAPTURE_MOVE_BONUS;
