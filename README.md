@@ -43,10 +43,14 @@ classical evaluation, the exchange values and the margins in `src/params.h`:
   divided by the pawn value that datagen prints.
 - `rescale --net a.nnue --factor 0.5 --out b.nnue` changes the scale of a finished network,
   to correct it or to try the search margins with another pawn value.
+- The embedded network is the exception: it was trained at 1000 per pawn and rescaled by
+  0.4, because the pruning margins were tuned for that scale. Of 400 games each against the
+  previous network, it scored +326 Elo rescaled and +260 as trained. To compare a new
+  network with it, rescale the new one by 0.4 as well, or retune the margins.
 - `NNUE_SCALE` (400) is a fixed point factor and has nothing to do with pawns.
 
 Check every new network before a match. The table shows what each piece is worth and should
-be near 1000, 3500, 3600, 5000 and 10000:
+be near 1000, 3500, 3600, 5000 and 10000, or the same ratios for a rescaled network:
 ```
 python3 trainer/material_table.py src/craig.engine --net data/new.nnue
 ```
