@@ -3,9 +3,11 @@
 
 The network is a (768 -> HIDDEN)x2 perspective net matching src/nnue:
 768 (piece, square) inputs per perspective, shared first layer weights,
-clipped ReLU, and a single output neuron over both accumulators with
-the side to move first. Trained in float32 with numpy, exported with
-the quantization scheme the engine expects (QA=255, QB=64, SCALE=400).
+clipped ReLU, and an output neuron over both accumulators with the side
+to move first. Mirroring, king areas, squared activations and output
+buckets are options of train and are stored in the network file. Trained
+in float32 with numpy, exported with the quantization scheme the engine
+expects (QA=255, QB=64, SCALE=400).
 
 The network outputs the units of its labels. Classical datagen labels have
 1000 per pawn, and so do the exchange values and margins in src/params.h:
@@ -13,7 +15,7 @@ keep every network at that scale. SCALE is only the fixed point factor
 between the last layer and the output, it says nothing about pawns.
 
 Commands:
-  train       train a network from datagen "fen;score" or "fen;score;result" files
+  train       train a network from datagen files
   random-net  write a tiny random network (pipeline testing only)
   rescale     multiply a network's output by a factor
   check       print the quantized eval of a FEN, mirrors the C engine
@@ -26,6 +28,7 @@ Examples:
 """
 import argparse
 import glob
+import multiprocessing
 import os
 import re
 import struct
@@ -41,13 +44,28 @@ SCALE = 400
 WDL_SCALE = 2600    # fits datagen results against scores at 1000 per pawn
 MAGIC = 0x4E4E5243  # "CRNN"
 VERSION = 1
+VERSION_2 = 2       # with the options below, see src/nnue/nnue.h
+FLAG_SCRELU, FLAG_MIRROR, FLAG_POLICY = 1, 2, 4
+POLICY = 6 * 64
+UNKNOWN = 2         # result of a game that was cut off
 MAX_FEATURES = 32   # 32 pieces at most
 PAD = INPUT         # padding index, mapped to an always-zero weight row
 WEIGHT_CLIP = 1.98  # keeps quantized accumulators well inside i16
 
 PIECE_INDEX = {c: i for i, c in enumerate("PNBRQKpnbrqk")}
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+# King square groups with their own first layer weights, from the own side
+# (a1 first). They are used with mirroring, so files e to h only repeat a to d
+KING_AREAS = {
+    1: ["00000000"] * 8,
+    4: ["00111100"] + ["22222222"] + ["33333333"] * 6,
+    8: ["01233210", "45544554", "66666666", "66666666"] + ["77777777"] * 4,
+}
 TYPES_H = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "types.h")
+
+# Maps a feature to its mirror image, with files a to h swapped
+MIRROR = np.array([f ^ 7 for f in range(INPUT)] + [PAD], dtype=np.uint16)
 
 # Maps a feature to the same piece seen from the other perspective, so only
 # the side to move's features have to be stored
@@ -90,46 +108,63 @@ def fen_features(fen):
     return white, black, stm == "w"
 
 
-def load_dataset(paths, cache):
-    """Returns (features, scores, shard sizes), 68 bytes per position."""
+def parse_file(path):
+    """Reads a datagen file: fen;score[;result[;kind;best move[;...]]]."""
+    # Typed arrays: lists of Python ints need over ten times the memory
+    us, score = array("H"), array("f")
+    result, quiet, policy = array("b"), array("b"), array("H")
+    skipped = 0
+    with open(path) as f:
+        for line in f:
+            try:
+                fields = line.rstrip("\n").split(";")
+                white, black, wtm = fen_features(fields[0])
+                cp = int(fields[1])
+                res = int(fields[2]) if len(fields) > 2 and fields[2] else UNKNOWN
+                kind, best = fields[3:5] if len(fields) > 4 else ("q", None)
+                row = white if wtm else black
+                index = POLICY
+                if best:
+                    turn = 0 if wtm else 56
+                    source = (ord(best[0]) - 97 + (ord(best[1]) - 49) * 8) ^ turn
+                    target = (ord(best[2]) - 97 + (ord(best[3]) - 49) * 8) ^ turn
+                    index = next(f for f in row if f < 384 and f % 64 == source) // 64 * 64 + target
+            except (IndexError, KeyError, ValueError, StopIteration):
+                skipped += 1  # truncated or malformed line
+                continue
+            us.extend(row + [PAD] * (MAX_FEATURES - len(row)))
+            score.append(cp)
+            result.append(res)
+            quiet.append(kind == "q")
+            policy.append(index)
+    print(f"loaded {path}: {len(score)} positions"
+          + (f", skipped {skipped} malformed lines" if skipped else ""), flush=True)
+    return (np.frombuffer(us, dtype=np.uint16).reshape(-1, MAX_FEATURES),
+            np.frombuffer(score, dtype=np.float32), np.frombuffer(result, dtype=np.int8),
+            np.frombuffer(quiet, dtype=np.int8), np.frombuffer(policy, dtype=np.uint16))
+
+
+FIELDS = ["us", "score", "result", "quiet", "policy"]
+
+
+def load_dataset(paths, cache, jobs=4):
+    """Returns a dict of the columns in FIELDS and "shards", the file sizes in
+    positions. 72 bytes per position."""
     source = [f"{os.path.basename(p)}:{os.path.getsize(p)}" for p in paths]
     if cache and os.path.exists(cache):
         data = np.load(cache)
-        if "source" in data and data["source"].tolist() == source:
-            return data["us"], data["score"], data["shards"]
+        if data["source"].tolist() == source and all(k in data for k in FIELDS):
+            return {k: data[k] for k in FIELDS + ["shards"]}
         print(f"{cache} was built from other data files, rebuilding it")
-
-    # Typed arrays: lists of Python ints need over ten times the memory
-    us, score = array("H"), array("f")
-    shards = []
-    skipped = 0
-    for path in paths:
-        before = len(score)
-        with open(path) as f:
-            for line in f:
-                try:
-                    # Newer files have the game result as a third field, not used yet
-                    fen, cp = line.strip().split(";")[:2]
-                    white, black, wtm = fen_features(fen)
-                    cp = int(cp)
-                except (IndexError, KeyError, ValueError):
-                    skipped += 1  # truncated or malformed line
-                    continue
-                row = white if wtm else black
-                us.extend(row + [PAD] * (MAX_FEATURES - len(row)))
-                score.append(cp)
-        shards.append(len(score) - before)
-        print(f"loaded {path}: {len(score)} total positions", flush=True)
-    if skipped:
-        print(f"skipped {skipped} malformed lines")
-
-    us = np.frombuffer(us, dtype=np.uint16).reshape(-1, MAX_FEATURES)
-    score = np.frombuffer(score, dtype=np.float32)
+    with multiprocessing.Pool(min(jobs, len(paths))) as pool:
+        parts = pool.map(parse_file, paths, chunksize=1)
+    data = {k: np.concatenate([part[i] for part in parts]) for i, k in enumerate(FIELDS)}
+    data["shards"] = np.array([len(part[1]) for part in parts])
     if cache:
         with open(cache, "wb") as f:
-            np.savez(f, us=us, score=score, shards=shards, source=source)
+            np.savez(f, source=source, **data)
         print(f"cached dataset to {cache}")
-    return us, score, shards
+    return data
 
 
 def split_validation(shards):
@@ -150,13 +185,34 @@ def sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
-def batch_matrix(idx_batch, buf):
-    """Scatters feature indices into a dense (B, INPUT+1) 0/1 matrix."""
-    buf.fill(0.0)
-    rows = np.repeat(np.arange(idx_batch.shape[0]), idx_batch.shape[1])
-    buf[rows, idx_batch.ravel()] = 1.0
-    buf[:, PAD] = 0.0
-    return buf
+class Inputs:
+    """Turns stored positions into first layer inputs for both perspectives."""
+
+    def __init__(self, us, mirror, areas):
+        self.us = us
+        self.mirror = mirror
+        self.areas = np.array([int(c) for row in KING_AREAS[areas] for c in row])
+        self.count = areas
+
+    def king_squares(self, features):
+        is_king = (features >= 320) & (features < 384)
+        return features[np.arange(len(features)), is_king.argmax(axis=1)] - 320
+
+    def dense(self, features):
+        """Returns a (B, INPUT) 0/1 matrix and the king area of every row."""
+        king = self.king_squares(features).astype(np.int64)
+        if self.mirror:
+            flip = (king & 7) > 3
+            features = np.where(flip[:, None], MIRROR[features], features)
+            king = np.where(flip, king ^ 7, king)
+        matrix = np.zeros((len(features), INPUT + 1), dtype=np.float32)
+        matrix[np.arange(len(features))[:, None], features] = 1.0
+        return matrix[:, :INPUT], self.areas[king]
+
+    def batch(self, rows):
+        """Both perspectives, and the number of pieces."""
+        us = self.us[rows]
+        return self.dense(us), self.dense(FLIP[us]), (us != PAD).sum(axis=1)
 
 
 class Adam:
@@ -167,110 +223,189 @@ class Adam:
         self.t = 0
 
     def step(self, param, grad):
-        b1, b2, eps = 0.9, 0.999, 1e-8
+        b1, b2, eps = np.float32(0.9), np.float32(0.999), np.float32(1e-8)
         self.t += 1
-        self.m = b1 * self.m + (1 - b1) * grad
-        self.v = b2 * self.v + (1 - b2) * grad * grad
-        m_hat = self.m / (1 - b1 ** self.t)
-        v_hat = self.v / (1 - b2 ** self.t)
-        param -= self.lr * m_hat / (np.sqrt(v_hat) + eps)
+        self.m *= b1
+        self.m += (1 - b1) * grad
+        self.v *= b2
+        self.v += (1 - b2) * grad * grad
+        step = self.lr * np.sqrt(1 - 0.999 ** self.t) / (1 - 0.9 ** self.t)
+        param -= np.float32(step) * self.m / (np.sqrt(self.v) + eps)
 
 
-def train(args):
+def buckets_of(pieces, count):
+    """Output bucket by the number of pieces, as output_bucket in nnue.c."""
+    return (pieces - 1) * count // 32
+
+
+class Model:
+    """The float network and its gradients."""
+
+    def __init__(self, hidden, areas, buckets, mirror, screlu, rng):
+        self.hidden, self.areas, self.buckets = hidden, areas, buckets
+        self.mirror, self.screlu = mirror, screlu
+        # He-style init, each perspective has at most 32 active inputs
+        self.p = {
+            "w1": (rng.standard_normal((INPUT, hidden)) * np.sqrt(1.0 / 24)).astype(np.float32),
+            "b1": np.zeros(hidden, dtype=np.float32),
+            "w2": np.repeat((rng.standard_normal((1, 2 * hidden)) * np.sqrt(1.0 / hidden))
+                            .astype(np.float32), buckets, axis=0),
+            "b2": np.zeros(buckets, dtype=np.float32),
+        }
+        if areas > 1:
+            # Every area adds its own weights to the shared w1, so squares that
+            # an area rarely sees still learn from the others
+            self.p["area"] = np.zeros((areas, INPUT, hidden), dtype=np.float32)
+
+    def load(self, net):
+        """Warm start from an exported network, loses only quantization noise."""
+        if (net["hidden"], net["l1"].shape[0], net["mirror"], net["screlu"]) != (
+                self.hidden, self.areas, self.mirror, self.screlu):
+            sys.exit("the --init network has another layout")
+        self.p["w1"][:] = net["l1"].mean(axis=0) / QA
+        if self.areas > 1:
+            self.p["area"][:] = net["l1"] / QA - self.p["w1"]
+        self.p["b1"][:] = net["l1_bias"] / QA
+        self.p["w2"][:] = net["l2"][0] / QB    # one bucket spreads to all of them
+        self.p["b2"][:] = net["l2_bias"][0] / (QA * QB)
+
+    def accumulate(self, x):
+        matrix, area = x
+        pre = matrix @ self.p["w1"] + self.p["b1"]
+        if self.areas > 1:
+            for a in range(self.areas):
+                rows = np.flatnonzero(area == a)
+                if len(rows):
+                    pre[rows] += matrix[rows] @ self.p["area"][a]
+        return pre
+
+    def hidden_layer(self, batch):
+        """Activations of both halves next to each other, and the clipped sums."""
+        clipped = np.clip(np.concatenate([self.accumulate(batch[0]), self.accumulate(batch[1])],
+                                         axis=1), 0.0, 1.0)
+        return (clipped * clipped if self.screlu else clipped), clipped
+
+    def forward(self, batch):
+        act, clipped = self.hidden_layer(batch)
+        bucket = buckets_of(batch[2], self.buckets)
+        out = (act @ self.p["w2"].T)[np.arange(len(bucket)), bucket] + self.p["b2"][bucket]
+        return out, (act, clipped, bucket)
+
+    def backward(self, batch, state, dout):
+        act, clipped, bucket = state
+        d = np.zeros((len(dout), self.buckets), dtype=np.float32)
+        d[np.arange(len(dout)), bucket] = dout
+        grads = {"w2": d.T @ act, "b2": d.sum(axis=0)}
+        dpre = (d @ self.p["w2"]) * ((clipped > 0) & (clipped < 1))
+        if self.screlu:
+            dpre *= 2 * clipped
+        us, them = dpre[:, :self.hidden], dpre[:, self.hidden:]
+        grads["w1"] = batch[0][0].T @ us + batch[1][0].T @ them
+        grads["b1"] = dpre[:, :self.hidden].sum(axis=0) + dpre[:, self.hidden:].sum(axis=0)
+        if self.areas > 1:
+            grads["area"] = np.zeros_like(self.p["area"])
+            for (matrix, area), part in ((batch[0], us), (batch[1], them)):
+                for a in range(self.areas):
+                    rows = np.flatnonzero(area == a)
+                    if len(rows):
+                        grads["area"][a] += matrix[rows].T @ part[rows]
+        return grads
+
+    def clip(self):
+        for key in ("w1", "area", "w2"):
+            if key in self.p:
+                np.clip(self.p[key], -WEIGHT_CLIP, WEIGHT_CLIP, out=self.p[key])
+
+    def first_layer(self):
+        """The first layer of every area, as the engine stores it."""
+        w1 = self.p["w1"][None]
+        return np.clip(w1 + self.p["area"], -WEIGHT_CLIP, WEIGHT_CLIP) if self.areas > 1 else w1
+
+    def quantize(self):
+        return make_net(self.first_layer(), self.p["b1"], self.p["w2"][None], self.p["b2"][None],
+                        self.mirror, self.screlu)
+
+
+def find_data(patterns):
     paths = []
-    for pattern in args.data:
+    for pattern in patterns:
         paths.extend(sorted(glob.glob(pattern)))
     if not paths:
         sys.exit("no data files matched")
-    us, score, shards = load_dataset(paths, args.cache)
-    train_rows, val_rows = split_validation(shards)
+    return paths
+
+
+def train(args):
+    data = load_dataset(find_data(args.data), args.cache, args.jobs)
+    train_rows, val_rows = split_validation(data["shards"])
+    # The score is only used on positions where nothing is about to be captured
+    train_rows = train_rows[data["quiet"][train_rows] == 1]
+    val_rows = val_rows[data["quiet"][val_rows] == 1]
+    if args.positions:
+        train_rows = train_rows[:: max(1, len(train_rows) // args.positions)][:args.positions]
     n = len(train_rows)
-    print(f"dataset: {n} training and {len(val_rows)} validation positions, "
-          f"hidden size {args.hidden}")
+    print(f"dataset: {n} training and {len(val_rows)} validation positions, hidden size "
+          f"{args.hidden}, {args.buckets} buckets, {args.areas} king areas"
+          f"{', mirrored' if args.mirror else ''}{', SCReLU' if args.screlu else ''}")
     if n < args.batch:
         sys.exit(f"fewer training positions than one batch ({args.batch}), lower --batch")
+    if args.areas > 1 and not args.mirror:
+        sys.exit("--areas needs --mirror")
     warn_hidden(args.hidden)
 
-    rng = np.random.default_rng(42)
-    hidden = args.hidden
+    model = Model(args.hidden, args.areas, args.buckets, args.mirror, args.screlu,
+                  np.random.default_rng(42))
     if args.init:
-        # Warm start from an exported network (loses only quantization noise)
-        l1w, l1b, l2w, l2b, net_hidden = read_net(args.init)
-        assert net_hidden == hidden, "--init network has a different hidden size"
-        w1 = np.zeros((INPUT + 1, hidden), dtype=np.float32)
-        w1[:INPUT] = l1w.astype(np.float32) / QA
-        b1 = l1b.astype(np.float32) / QA
-        w2 = l2w.astype(np.float32) / QB
-        b2 = np.array([l2b / (QA * QB)], dtype=np.float32)
+        model.load(read_net(args.init))
         print(f"warm start from {args.init}")
-    else:
-        # He-style init on the extended (INPUT+1) matrix, padding row zero
-        w1 = (rng.standard_normal((INPUT + 1, hidden)) * np.sqrt(1.0 / 24)).astype(np.float32)
-        w1[PAD] = 0.0
-        b1 = np.zeros(hidden, dtype=np.float32)
-        w2 = (rng.standard_normal(2 * hidden) * np.sqrt(1.0 / hidden)).astype(np.float32)
-        b2 = np.zeros(1, dtype=np.float32)
-
-    opt_w1 = Adam(w1.shape, args.lr)
-    opt_b1 = Adam(b1.shape, args.lr)
-    opt_w2 = Adam(w2.shape, args.lr)
-    opt_b2 = Adam(b2.shape, args.lr)
-
+    inputs = Inputs(data["us"], args.mirror, args.areas)
+    opts = {k: Adam(v.shape, args.lr) for k, v in model.p.items()}
     batch = args.batch
-    score = score * np.float32(args.label_scale)
+    score = data["score"] * np.float32(args.label_scale)
+    result, known = data["result"].astype(np.float32), data["result"] != UNKNOWN
+
     # "sigmoid" squashes scores to win probability space, "cp" trains on
     # the raw scores which keeps gradients alive for large advantages
-    squash = SCALE / args.wdl_scale  # network output to sigmoid argument
+    squash = np.float32(SCALE / args.wdl_scale)  # network output to sigmoid argument
     if args.loss == "sigmoid":
-        target = sigmoid(score / args.wdl_scale)
+        target = sigmoid(score / np.float32(args.wdl_scale))
+        target = np.where(known, (1 - args.result_share) * target
+                          + args.result_share * (result + 1) / 2, target).astype(np.float32)
     else:
+        if args.result_share:
+            sys.exit("--result-share needs --loss sigmoid")
         target = score / SCALE
-    xu = np.zeros((batch, INPUT + 1), dtype=np.float32)
-    xt = np.zeros((batch, INPUT + 1), dtype=np.float32)
 
-    def forward(mu, mt):
-        pre_u = mu @ w1 + b1
-        pre_t = mt @ w1 + b1
-        h_u = np.clip(pre_u, 0.0, 1.0)
-        h_t = np.clip(pre_t, 0.0, 1.0)
-        out = h_u @ w2[:hidden] + h_t @ w2[hidden:] + b2[0]
-        return pre_u, pre_t, h_u, h_t, out
-
-    optimizers = (opt_w1, opt_b1, opt_w2, opt_b2)
     decay_at = {max(1, int(args.epochs * 0.6)), max(2, int(args.epochs * 0.85))}
-
     # Everything needed to continue after an interruption, saved every epoch
     checkpoint = args.out + ".ckpt.npz"
-    settings = [hidden, args.epochs, batch, args.loss, str(args.lr), n,
-                args.wdl_scale, args.label_scale]
+    settings = [str(x) for x in (args.hidden, args.epochs, batch, args.loss, args.lr, n,
+                                 args.wdl_scale, args.label_scale, args.buckets, args.areas,
+                                 args.mirror, args.screlu, args.result_share)]
     first_epoch = 1
     if args.resume:
         state = np.load(checkpoint)
-        if state["settings"].tolist() != [str(x) for x in settings]:
+        if state["settings"].tolist() != settings:
             sys.exit(f"{checkpoint} was written with other settings or data: "
                      f"{state['settings'].tolist()}, now {settings}")
-        w1, b1, w2, b2 = (state[k] for k in ("w1", "b1", "w2", "b2"))
-        for i, opt in enumerate(optimizers):
-            opt.m, opt.v = state[f"m{i}"], state[f"v{i}"]
+        for k, opt in opts.items():
+            model.p[k], opt.m, opt.v = state[k], state["m_" + k], state["v_" + k]
             opt.t, opt.lr = int(state["t"]), float(state["lr"])
         first_epoch = int(state["epoch"]) + 1
         print(f"resuming at epoch {first_epoch} from {checkpoint}")
 
     for epoch in range(first_epoch, args.epochs + 1):
         if epoch in decay_at:
-            for opt in optimizers:
+            for opt in opts.values():
                 opt.lr *= 0.3
-            print(f"learning rate decayed to {opt_w1.lr:.2e}")
+            print(f"learning rate decayed to {opts['w1'].lr:.2e}")
         # Seeded per epoch so a resumed run shuffles like an uninterrupted one
         order = np.random.default_rng([42, epoch]).permutation(train_rows)
         losses = []
         for start in range(0, n - batch + 1, batch):
             rows = order[start:start + batch]
-            mu = batch_matrix(us[rows], xu)
-            mt = batch_matrix(FLIP[us[rows]], xt)
-            t = target[rows]
-
-            pre_u, pre_t, h_u, h_t, out = forward(mu, mt)
+            x, t = inputs.batch(rows), target[rows]
+            out, state = model.forward(x)
             if args.loss == "sigmoid":
                 p = sigmoid(out * squash)
                 losses.append(np.mean((p - t) ** 2))
@@ -278,112 +413,168 @@ def train(args):
             else:
                 losses.append(np.mean((out - t) ** 2))
                 dout = (2.0 / batch) * (out - t)
-            dw2 = np.concatenate([h_u.T @ dout, h_t.T @ dout])
-            db2 = dout.sum(keepdims=True)
-            dpre_u = np.outer(dout, w2[:hidden]) * ((pre_u > 0) & (pre_u < 1))
-            dpre_t = np.outer(dout, w2[hidden:]) * ((pre_t > 0) & (pre_t < 1))
-            dw1 = mu.T @ dpre_u + mt.T @ dpre_t
-            db1 = dpre_u.sum(axis=0) + dpre_t.sum(axis=0)
-
-            opt_w1.step(w1, dw1.astype(np.float32))
-            opt_b1.step(b1, db1.astype(np.float32))
-            opt_w2.step(w2, dw2.astype(np.float32))
-            opt_b2.step(b2, db2.astype(np.float32))
-
-            np.clip(w1, -WEIGHT_CLIP, WEIGHT_CLIP, out=w1)
-            np.clip(w2, -WEIGHT_CLIP, WEIGHT_CLIP, out=w2)
-            w1[PAD] = 0.0
+            for k, grad in model.backward(x, state, dout.astype(np.float32)).items():
+                opts[k].step(model.p[k], grad)
+            model.clip()
 
         # validation over the held out slice
-        val_losses, val_errors = [], []
-        for start in range(0, len(val_rows), batch):
-            rows = val_rows[start:start + batch]
-            mu = batch_matrix(us[rows], xu[:len(rows)])
-            mt = batch_matrix(FLIP[us[rows]], xt[:len(rows)])
-            out = forward(mu, mt)[4]
-            pred = sigmoid(out * squash) if args.loss == "sigmoid" else out
-            val_losses.append(np.mean((pred - target[rows]) ** 2))
-            val_errors.append(np.mean(np.abs(out * SCALE - score[rows])))
-        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  val {np.mean(val_losses):.6f}  "
-              f"mean error {np.mean(val_errors):.0f}", flush=True)
+        out = np.concatenate([model.forward(inputs.batch(val_rows[i:i + batch]))[0]
+                              for i in range(0, len(val_rows), batch)])
+        pred = sigmoid(out * squash) if args.loss == "sigmoid" else out
+        prob = sigmoid(out * squash)
+        val_known = known[val_rows]
+        # The last two compare networks that were trained in different ways
+        print(f"epoch {epoch:3d}  train {np.mean(losses):.6f}  "
+              f"val {np.mean((pred - target[val_rows]) ** 2):.6f}  "
+              f"mean error {np.mean(np.abs(out * SCALE - score[val_rows])):.0f}  "
+              f"as a chance {np.sqrt(np.mean((prob - sigmoid(score[val_rows] / args.wdl_scale)) ** 2)):.4f}  "
+              f"to results {np.sqrt(np.mean((prob - (result[val_rows] + 1) / 2)[val_known] ** 2)):.4f}",
+              flush=True)
 
-        export(w1[:INPUT], b1, w2, b2, hidden, args.out)
-        moments = {f"m{i}": opt.m for i, opt in enumerate(optimizers)}
-        moments.update({f"v{i}": opt.v for i, opt in enumerate(optimizers)})
+        write_net(model.quantize(), args.out)
         with open(checkpoint + ".tmp", "wb") as f:
-            np.savez(f, settings=[str(x) for x in settings], epoch=epoch, t=opt_w1.t,
-                     lr=opt_w1.lr, w1=w1, b1=b1, w2=w2, b2=b2, **moments)
+            np.savez(f, settings=settings, epoch=epoch, t=opts["w1"].t, lr=opts["w1"].lr,
+                     **model.p, **{"m_" + k: o.m for k, o in opts.items()},
+                     **{"v_" + k: o.v for k, o in opts.items()})
         os.replace(checkpoint + ".tmp", checkpoint)
+    print(f"exported network to {args.out}")
 
 
-def export(w1, b1, w2, b2, hidden, path):
-    l1w = np.clip(np.round(w1 * QA), -32768, 32767).astype("<i2")
-    l1b = np.clip(np.round(b1 * QA), -32768, 32767).astype("<i2")
-    l2w = np.clip(np.round(w2 * QB), -32768, 32767).astype("<i2")
-    l2b = int(np.round(b2[0] * QA * QB))
+def quantize_layer(w, b, scale):
+    return (np.clip(np.round(w * scale), -32768, 32767).astype(np.int32),
+            np.round(np.asarray(b, dtype=np.float64) * QA * QB).astype(np.int64))
+
+
+def make_net(w1, b1, w2, b2, mirror=False, screlu=False):
+    """An integer network from float weights: w1 (areas, INPUT, hidden),
+    w2 (heads, buckets, 2 * hidden)."""
+    l2, l2_bias = quantize_layer(w2, b2, QB)
+    return {
+        "hidden": w1.shape[2], "mirror": mirror, "screlu": screlu,
+        "l1": np.clip(np.round(w1 * QA), -32768, 32767).astype(np.int32),
+        "l1_bias": np.clip(np.round(b1 * QA), -32768, 32767).astype(np.int32),
+        "l2": l2, "l2_bias": l2_bias, "policy": None, "policy_bias": None,
+        "king_areas": np.array([int(c) for row in KING_AREAS[w1.shape[0]] for c in row], np.uint8),
+    }
+
+
+def write_net(net, path):
+    """Writes a network, as version 1 if it uses none of the options."""
+    areas, heads, buckets = net["l1"].shape[0], *net["l2"].shape[:2]
+    flags = (FLAG_SCRELU * net["screlu"] | FLAG_MIRROR * net["mirror"]
+             | FLAG_POLICY * (net["policy"] is not None))
     with open(path, "wb") as f:
-        f.write(struct.pack("<4I", MAGIC, VERSION, INPUT, hidden))
-        f.write(l1w.tobytes())
-        f.write(l1b.tobytes())
-        f.write(l2w.tobytes())
-        f.write(struct.pack("<i", l2b))
-    print(f"exported network to {path}")
+        if flags or areas * heads * buckets > 1:
+            f.write(struct.pack("<8I", MAGIC, VERSION_2, INPUT, net["hidden"], flags, areas,
+                                buckets, heads))
+            f.write(net["king_areas"].tobytes())
+        else:
+            f.write(struct.pack("<4I", MAGIC, VERSION, INPUT, net["hidden"]))
+        for key in ("l1", "l1_bias", "l2", "l2_bias", "policy", "policy_bias"):
+            if net[key] is not None:
+                wide = key in ("l2_bias", "policy_bias")
+                f.write(net[key].astype("<i4" if wide else "<i2").tobytes())
 
 
 def read_net(path):
     with open(path, "rb") as f:
-        header = f.read(16)
-        if len(header) < 16 or struct.unpack("<3I", header[:12]) != (MAGIC, VERSION, INPUT):
-            sys.exit(f"{path} is not a compatible network file")
-        hidden = struct.unpack("<I", header[12:])[0]
-        expected = 16 + 2 * hidden * (INPUT + 3) + 4
-        if os.path.getsize(path) != expected:
-            sys.exit(f"{path} has {os.path.getsize(path)} bytes, expected {expected}")
-        l1w = np.frombuffer(f.read(INPUT * hidden * 2), dtype="<i2").reshape(INPUT, hidden)
-        l1b = np.frombuffer(f.read(hidden * 2), dtype="<i2")
-        l2w = np.frombuffer(f.read(2 * hidden * 2), dtype="<i2")
-        l2b = struct.unpack("<i", f.read(4))[0]
-    return l1w.astype(np.int32), l1b.astype(np.int32), l2w.astype(np.int32), l2b, hidden
+        blob = f.read()
+    head = struct.unpack("<4I", blob[:16]) if len(blob) >= 16 else (0,) * 4
+    if head[0] != MAGIC or head[1] not in (VERSION, VERSION_2) or head[2] != INPUT:
+        sys.exit(f"{path} is not a compatible network file")
+    hidden, flags, areas, buckets, heads, pos = head[3], 0, 1, 1, 1, 16
+    king_areas = np.zeros(64, np.uint8)
+    if head[1] == VERSION_2:
+        flags, areas, buckets, heads = struct.unpack("<4I", blob[16:32])
+        king_areas = np.frombuffer(blob, np.uint8, 64, 32)
+        pos = 96
+    net = {"hidden": hidden, "mirror": bool(flags & FLAG_MIRROR),
+           "screlu": bool(flags & FLAG_SCRELU), "king_areas": king_areas,
+           "policy": None, "policy_bias": None}
+    layout = [("l1", (areas, INPUT, hidden), 2), ("l1_bias", (hidden,), 2),
+              ("l2", (heads, buckets, 2 * hidden), 2), ("l2_bias", (heads, buckets), 4)]
+    if flags & FLAG_POLICY:
+        layout += [("policy", (POLICY, 2 * hidden), 2), ("policy_bias", (POLICY,), 4)]
+    expected = pos + sum(int(np.prod(shape)) * size for _, shape, size in layout)
+    if len(blob) != expected:
+        sys.exit(f"{path} has {len(blob)} bytes, expected {expected}")
+    for key, shape, size in layout:
+        count = int(np.prod(shape))
+        net[key] = np.frombuffer(blob, f"<i{size}", count, pos).reshape(shape).astype(np.int64)
+        pos += count * size
+    return net
 
 
 def rescale(args):
     """Scales the last layer, for example to test the search margins with
     the same network at another pawn value."""
-    l1w, l1b, l2w, l2b, hidden = read_net(args.net)
-    export(l1w / QA, l1b / QA, l2w / QB * args.factor,
-           np.array([l2b / (QA * QB) * args.factor]), hidden, args.out)
+    net = read_net(args.net)
+    # The chance and breadth outputs are not scores and stay as they are
+    for key in ("l2", "l2_bias"):
+        net[key] = net[key].copy()
+        net[key][:2] = np.round(net[key][:2] * args.factor)
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
+
+
+def truncated(a, b):
+    """C division, which rounds towards zero."""
+    return abs(a) // b * (1 if a >= 0 else -1)
+
+
+def evaluate(net, fen):
+    """Every output for a FEN with the same integer math as the engine, and
+    the policy scores by piece type and target square."""
+    white, black, wtm = fen_features(fen)
+    acts = []
+    for features in ((white, black) if wtm else (black, white)):
+        king = next(f for f in features if 320 <= f < 384) - 320
+        flip = 7 if net["mirror"] and king & 7 > 3 else 0
+        area = net["king_areas"][king ^ flip]
+        acc = net["l1_bias"] + net["l1"][area][np.array(features) ^ flip].sum(axis=0)
+        acts.append(np.clip(acc, 0, QA))
+        if not acts[1:]:
+            own_flip = flip
+    act = np.concatenate(acts)
+
+    def output(weights, bias):
+        total = truncated(int(act * act @ weights), QA) if net["screlu"] else int(act @ weights)
+        return total + int(bias)
+
+    bucket = buckets_of(len(white), net["l2"].shape[1])
+    heads = [truncated(output(w[bucket], b[bucket]) * SCALE, QA * QB)
+             for w, b in zip(net["l2"], net["l2_bias"])]
+    policy = None
+    if net["policy"] is not None:
+        policy = [output(net["policy"][i ^ own_flip], net["policy_bias"][i ^ own_flip])
+                  for i in range(POLICY)]
+    return heads, policy
 
 
 def check(args):
-    """Quantized eval of a FEN with the same integer math as the engine."""
-    l1w, l1b, l2w, l2b, hidden = read_net(args.net)
-    warn_hidden(hidden)
-    fen = START_FEN if args.fen == "startpos" else args.fen
-    white, black, wtm = fen_features(fen)
-    acc_w = l1b + l1w[white].sum(axis=0)
-    acc_b = l1b + l1w[black].sum(axis=0)
-    acc_us, acc_them = (acc_w, acc_b) if wtm else (acc_b, acc_w)
-    total = int(np.clip(acc_us, 0, QA) @ l2w[:hidden])
-    total += int(np.clip(acc_them, 0, QA) @ l2w[hidden:])
-    total += l2b
-    eval_cp = abs(total) * SCALE // (QA * QB)  # C division truncates
-    if total < 0:
-        eval_cp = -eval_cp
-    print(eval_cp)
+    """Quantized eval of a FEN, for comparison with the engine."""
+    net = read_net(args.net)
+    warn_hidden(net["hidden"])
+    heads, _ = evaluate(net, START_FEN if args.fen == "startpos" else args.fen)
+    print(*heads)
 
 
 def random_net(args):
     rng = np.random.default_rng(args.seed)
     hidden = args.hidden
-    w1 = rng.uniform(-0.05, 0.05, (INPUT, hidden)).astype(np.float32)
-    b1 = rng.uniform(-0.02, 0.02, hidden).astype(np.float32)
-    w2 = rng.uniform(-0.5, 0.5, 2 * hidden).astype(np.float32)
-    b2 = np.zeros(1, dtype=np.float32)
-    export(w1, b1, w2, b2, hidden, args.out)
+    net = make_net(rng.uniform(-0.05, 0.05, (args.areas, INPUT, hidden)),
+                   rng.uniform(-0.02, 0.02, hidden),
+                   rng.uniform(-0.5, 0.5, (args.heads, args.buckets, 2 * hidden)),
+                   rng.uniform(-0.5, 0.5, (args.heads, args.buckets)), args.mirror, args.screlu)
+    if args.policy:
+        net["policy"], net["policy_bias"] = quantize_layer(
+            rng.uniform(-0.5, 0.5, (POLICY, 2 * hidden)), rng.uniform(-0.5, 0.5, POLICY), QB)
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
 
 
 def embed(args):
-    hidden = read_net(args.net)[4]
+    hidden = read_net(args.net)["hidden"]
     if hidden != engine_hidden():
         sys.exit(f"{args.net} has hidden size {hidden}, but src/types.h has NNUE_HIDDEN "
                  f"{engine_hidden()}: change it first, or the engine would reject the network")
@@ -410,6 +601,16 @@ def embed(args):
     print(f"embedded {len(blob)} bytes into {args.out}")
 
 
+def add_layout(p):
+    p.add_argument("--hidden", type=int, default=engine_hidden(),
+                   help="default: NNUE_HIDDEN in src/types.h")
+    p.add_argument("--buckets", type=int, default=1, choices=[1, 2, 4, 8],
+                   help="output weights by the number of pieces left")
+    p.add_argument("--mirror", action="store_true", help="keep the own king on files a to d")
+    p.add_argument("--areas", type=int, default=1, choices=sorted(KING_AREAS),
+                   help="first layer weights by king area, needs --mirror")
+    p.add_argument("--screlu", action="store_true", help="square the clipped activations")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -419,8 +620,10 @@ def main():
     p.add_argument("--data", nargs="+", required=True, help="datagen output files or globs")
     p.add_argument("--out", default="craig.nnue")
     p.add_argument("--cache", default=None, help="npz cache for the parsed dataset, rebuilt when the data files change")
-    p.add_argument("--hidden", type=int, default=engine_hidden(),
-                   help="default: NNUE_HIDDEN in src/types.h")
+    p.add_argument("--jobs", type=int, default=4, help="processes that parse data files")
+    p.add_argument("--positions", type=int, default=0,
+                   help="train on this many positions only, spread over the data")
+    add_layout(p)
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch", type=int, default=16384)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -431,14 +634,17 @@ def main():
                    help="factor on every score, to bring labels to 1000 per pawn "
                         "(datagen prints the pawn value of its labels)")
     p.add_argument("--init", default=None, help="warm start from an exported .nnue")
+    p.add_argument("--result-share", type=float, default=0.0,
+                   help="with --loss sigmoid, how much of the target is the game's result")
     p.add_argument("--resume", action="store_true",
                    help="continue an interrupted run from <out>.ckpt.npz")
     p.set_defaults(func=train)
 
     p = sub.add_parser("random-net")
     p.add_argument("--out", required=True)
-    p.add_argument("--hidden", type=int, default=engine_hidden(),
-                   help="default: NNUE_HIDDEN in src/types.h")
+    add_layout(p)
+    p.add_argument("--heads", type=int, default=1)
+    p.add_argument("--policy", action="store_true")
     p.add_argument("--seed", type=int, default=1234)
     p.set_defaults(func=random_net)
 

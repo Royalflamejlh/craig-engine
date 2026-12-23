@@ -202,6 +202,8 @@ typedef struct {
     // First layer sums for each perspective, indexed [BLACK]/[WHITE].
     // Lives inside Position so position copies stay self-contained.
     i16 v[2][NNUE_HIDDEN];
+    // King area each perspective was built for, see king_area in nnue.c
+    i32 area[2];
 } Accumulator;
 
 // The moved, captured and castled pieces for a move, described as

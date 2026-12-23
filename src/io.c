@@ -408,6 +408,24 @@ static i32 processInput(char* input){
         // training tools to cross check the network
         Position tempPos = copy_global_position();
         printf("info string eval %d\r\n", eval_position(&tempPos));
+        if(nnue_has_head(NNUE_UNCERTAINTY)){
+            printf("info string heads");
+            for(i32 h = NNUE_UNCERTAINTY; h < NNUE_HEADS; h++) printf(" %d", nnue_head(&tempPos, h));
+            printf("\r\n");
+        }
+        if(nnue_has_policy()){
+            Move moves[MAX_MOVES];
+            i32 scores[MAX_MOVES];
+            u32 count = generateLegalMoves(&tempPos, moves);
+            nnue_policy(&tempPos, moves, scores, count);
+            printf("info string policy");
+            for(u32 i = 0; i < count; i++){
+                printf(" ");
+                printMoveShort(moves[i]);
+                printf(":%d", scores[i]);
+            }
+            printf("\r\n");
+        }
         fflush(stdout);
     }
     else if (strncmp(input, "stop", 4) == 0){
