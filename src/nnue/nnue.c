@@ -215,9 +215,13 @@ static inline i32 feature_index(i32 piece, i32 square, i32 perspective, i32 area
     return (area >> 1) * NNUE_INPUT + piece * BOARD_SIZE + square;
 }
 
-static void refresh_perspective(Position* pos, i32 perspective, i32 area){
-    i16* restrict v = pos->acc.v[perspective];
-    pos->acc.area[perspective] = area;
+static inline Accumulator* newest(Position* pos){
+    return &pos->acc[pos->acc_top];
+}
+
+static void refresh_perspective(Position* pos, Accumulator* acc, i32 perspective, i32 area){
+    i16* restrict v = acc->v[perspective];
+    acc->area[perspective] = area;
     memcpy(v, l1_biases, sizeof(l1_biases));
     for(u64 pieces = pos->color[0] | pos->color[1]; pieces; pieces &= pieces - 1){
         i32 square = __builtin_ctzll(pieces);
@@ -227,10 +231,10 @@ static void refresh_perspective(Position* pos, i32 perspective, i32 area){
 }
 
 /*
- * Moves one perspective of the accumulator by one move, in a single pass
- * over memory. With undo set the move is taken back instead.
+ * Writes one perspective of the accumulator src to dst, moved on by one move.
+ * Both can be the same. With undo set the move is taken back instead
  */
-static void acc_apply(Accumulator* acc, i32 p, const FeatureDelta* delta, b32 undo){
+static void acc_apply(Accumulator* dst, const Accumulator* src, i32 p, const FeatureDelta* delta, b32 undo){
     const u8* sub_piece  = undo ? delta->add_piece  : delta->sub_piece;
     const u8* sub_square = undo ? delta->add_square : delta->sub_square;
     const u8* add_piece  = undo ? delta->sub_piece  : delta->add_piece;
@@ -238,39 +242,63 @@ static void acc_apply(Accumulator* acc, i32 p, const FeatureDelta* delta, b32 un
     i32 sub_count = undo ? delta->add_count : delta->sub_count;
     i32 add_count = undo ? delta->sub_count : delta->add_count;
 
-    const i32 area = acc->area[p];
-    i16* restrict v = acc->v[p];
+    const i32 area = src->area[p];
+    dst->area[p] = area;
+    i16* d = dst->v[p];
+    const i16* v = src->v[p];
     const i16* s0 = l1_weights[feature_index(sub_piece[0], sub_square[0], p, area)];
     const i16* a0 = l1_weights[feature_index(add_piece[0], add_square[0], p, area)];
     const i16* s1 = sub_count == 2 ? l1_weights[feature_index(sub_piece[1], sub_square[1], p, area)] : NULL;
     const i16* a1 = add_count == 2 ? l1_weights[feature_index(add_piece[1], add_square[1], p, area)] : NULL;
 
-    if(s1 && a1)  for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i] + a1[i]);
-    else if(s1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i]);
-    else if(a1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] - s0[i] + a0[i] + a1[i]);
-    else          for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] - s0[i] + a0[i]);
+    if(s1 && a1)  for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i] + a1[i]);
+    else if(s1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i]);
+    else if(a1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] + a1[i]);
+    else          for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i]);
 }
 
 /*
- * Brings the accumulator up to date with the board. Its area can also be out
- * of date without pending moves, after a king move was taken back
+ * Returns the accumulator of the position as it is on the board. A new one is
+ * worked out from the newest one when moves were made since
  */
-static inline void acc_update(Position* pos){
+static Accumulator* acc_update(Position* pos){
+    Accumulator* base = newest(pos);
+    if(base->level == pos->acc_level){
+        // A king move that was taken back can leave it with the wrong area
+        for(i32 p = 0; p < 2; p++){
+            i32 area = king_area(pos, p);
+            if(area != base->area[p]) refresh_perspective(pos, base, p, area);
+        }
+        return base;
+    }
+    pos->acc_top = (pos->acc_top + 1) & (NNUE_ACC_SAVED - 1);
+    if(pos->acc_cnt < NNUE_ACC_SAVED) pos->acc_cnt++;
+    Accumulator* acc = newest(pos);
+    acc->level = pos->acc_level;
     for(i32 p = 0; p < 2; p++){
         i32 area = king_area(pos, p);
-        if(area != pos->acc.area[p]) refresh_perspective(pos, p, area);
-        else for(i32 i = 0; i < pos->acc_pending_cnt; i++) acc_apply(&pos->acc, p, &pos->acc_pending[i], FALSE);
+        if(area != base->area[p]){
+            refresh_perspective(pos, acc, p, area);
+            continue;
+        }
+        const Accumulator* from = base;
+        for(i32 level = base->level + 1; level <= pos->acc_level; level++){
+            acc_apply(acc, from, p, &pos->acc_delta[level & (NNUE_DELTAS - 1)], FALSE);
+            from = acc;
+        }
     }
-    pos->acc_pending_cnt = 0;
+    return acc;
 }
 
 /*
  * Rebuilds the accumulator for the position from scratch
  */
 void nnue_refresh(Position* pos){
-    pos->acc_pending_cnt = 0;
+    pos->acc_top = pos->acc_level = 0;
+    pos->acc_cnt = 1;
+    pos->acc[0].level = 0;
     if(!nnue_active) return;
-    for(i32 p = 0; p < 2; p++) refresh_perspective(pos, p, king_area(pos, p));
+    for(i32 p = 0; p < 2; p++) refresh_perspective(pos, newest(pos), p, king_area(pos, p));
 }
 
 /*
@@ -352,8 +380,9 @@ void nnue_make_move(Position* pos, Move move){
     i32 flags = GET_FLAGS(move);
     char captured = flags == EP_CAPTURE ? 0 : pos->charBoard[to];
 
-    if(pos->acc_pending_cnt == NNUE_MAX_PENDING) acc_update(pos);
-    compute_delta(move, turn, pos->charBoard[from], captured, &pos->acc_pending[pos->acc_pending_cnt++]);
+    if(pos->acc_level - newest(pos)->level == NNUE_MAX_PENDING) acc_update(pos);
+    pos->acc_level++;
+    compute_delta(move, turn, pos->charBoard[from], captured, &pos->acc_delta[pos->acc_level & (NNUE_DELTAS - 1)]);
 }
 
 /*
@@ -363,8 +392,11 @@ void nnue_make_move(Position* pos, Move move){
  */
 void nnue_unmake_move(Position* pos, Move move, char captured, i32 mover_turn){
     if(!nnue_active) return;
-    if(pos->acc_pending_cnt > 0){ // The accumulator never saw this move
-        pos->acc_pending_cnt--;
+    pos->acc_level--;
+    if(newest(pos)->level <= pos->acc_level) return; // No accumulator has seen this move
+    if(pos->acc_cnt > 1){ // An older one is still there
+        pos->acc_top = (pos->acc_top - 1) & (NNUE_ACC_SAVED - 1);
+        pos->acc_cnt--;
         return;
     }
     i32 to    = GET_TO(move);
@@ -374,7 +406,9 @@ void nnue_unmake_move(Position* pos, Move move, char captured, i32 mover_turn){
 
     FeatureDelta delta;
     compute_delta(move, mover_turn, mover, captured, &delta);
-    for(i32 p = 0; p < 2; p++) acc_apply(&pos->acc, p, &delta, TRUE);
+    Accumulator* acc = newest(pos);
+    for(i32 p = 0; p < 2; p++) acc_apply(acc, acc, p, &delta, TRUE);
+    acc->level = pos->acc_level;
 }
 
 /*
@@ -402,10 +436,10 @@ static inline i32 screlu_sum(const i16* restrict v, const i16* restrict w){
  * Runs one output of the network on an accumulator that is up to date,
  * scaled by NNUE_QA * NNUE_QB
  */
-static inline i32 output_sum(const Position* pos, const i16* weights, i32 bias){
+static inline i32 output_sum(const Position* pos, const Accumulator* acc, const i16* weights, i32 bias){
     i32 stm = pos->flags & TURN_MASK;
-    const i16* us   = pos->acc.v[stm];
-    const i16* them = pos->acc.v[!stm];
+    const i16* us   = acc->v[stm];
+    const i16* them = acc->v[!stm];
     if(screlu) return (screlu_sum(us, weights) + screlu_sum(them, weights + NNUE_HIDDEN)) / NNUE_QA + bias;
     return crelu_sum(us, weights) + crelu_sum(them, weights + NNUE_HIDDEN) + bias;
 }
@@ -419,9 +453,9 @@ static inline u32 output_bucket(const Position* pos){
 }
 
 static i32 run_head(Position* pos, NnueHead head){
-    acc_update(pos);
+    const Accumulator* acc = acc_update(pos);
     u32 bucket = output_bucket(pos);
-    i64 sum = output_sum(pos, l2_weights[head][bucket], l2_bias[head][bucket]);
+    i64 sum = output_sum(pos, acc, l2_weights[head][bucket], l2_bias[head][bucket]);
     return (i32)(sum * NNUE_SCALE / (NNUE_QA * NNUE_QB));
 }
 
@@ -445,36 +479,33 @@ b32 nnue_has_policy(void){
 }
 
 void nnue_policy(Position* pos, const Move* moves, i32* scores, u32 count){
-    acc_update(pos);
+    const Accumulator* acc = acc_update(pos);
     i32 stm = pos->flags & TURN_MASK;
-    i32 flip = (stm == BLACK ? 56 : 0) ^ (pos->acc.area[stm] & 1 ? 7 : 0);
+    i32 flip = (stm == BLACK ? 56 : 0) ^ (acc->area[stm] & 1 ? 7 : 0);
     for(u32 i = 0; i < count; i++){
         i32 type = pieceToIndex[(i32)pos->charBoard[GET_FROM(moves[i])]] % BLACK_PAWN;
         i32 index = type * BOARD_SIZE + (GET_TO(moves[i]) ^ flip);
-        scores[i] = output_sum(pos, policy_weights[index], policy_bias[index]);
+        scores[i] = output_sum(pos, acc, policy_weights[index], policy_bias[index]);
     }
 }
 
 #ifdef DEBUG
 b32 nnue_verify(Position* pos){
     if(!nnue_active) return TRUE;
-    // Work on copies, so that the pending moves stay pending
+    // Work on copies, so that nothing is updated early
     Position updated = *pos, fresh = *pos;
-    acc_update(&updated);
+    const Accumulator* a = acc_update(&updated);
     nnue_refresh(&fresh);
-    b32 ok = memcmp(updated.acc.v, fresh.acc.v, sizeof(fresh.acc.v)) == 0;
-    if(!ok){
-        for(i32 p = 0; p < 2; p++){
-            for(i32 i = 0; i < NNUE_HIDDEN; i++){
-                if(updated.acc.v[p][i] != fresh.acc.v[p][i]){
-                    printf("NNUE accumulator mismatch [%s][%d]: %d != %d\n",
-                        p == WHITE ? "WHITE" : "BLACK", i,
-                        updated.acc.v[p][i], fresh.acc.v[p][i]);
-                    break;
-                }
+    const Accumulator* b = newest(&fresh);
+    for(i32 p = 0; p < 2; p++){
+        for(i32 i = 0; i < NNUE_HIDDEN; i++){
+            if(a->v[p][i] != b->v[p][i]){
+                printf("NNUE accumulator mismatch [%s][%d]: %d != %d\n",
+                    p == WHITE ? "WHITE" : "BLACK", i, a->v[p][i], b->v[p][i]);
+                return FALSE;
             }
         }
     }
-    return ok;
+    return TRUE;
 }
 #endif

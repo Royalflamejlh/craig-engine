@@ -17,6 +17,7 @@
 #include <errno.h>
 
 // Thread 0 is the main search thread, the rest are helpers
+#define SEARCH_STACK_SIZE (8 * 1024 * 1024)
 static pthread_t search_threads[MAX_THREADS];
 static i32 thread_count = 1;    // Threads option, only used by the IO thread
 static i32 threads_started = 0; // Threads of the last search still to be joined
@@ -230,6 +231,10 @@ void start_search_threads(){
     printf("info string starting search threads\n");
     #endif
     for (i32 i = 0; i < MAX_THREADS; i++) helper_nodes[i].nodes = 0;
+    // The search recurses deeply and macOS only gives threads 512 KB by default
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, SEARCH_STACK_SIZE);
     for (i32 i = 0; i < thread_count; i++) {
         u32* thread_num = malloc(sizeof(u32));
         if(!thread_num){
@@ -237,7 +242,7 @@ void start_search_threads(){
             return;
         }
         *thread_num = i;
-        if(pthread_create(&search_threads[i], NULL, search_thread_entry, thread_num)){
+        if(pthread_create(&search_threads[i], &attr, search_thread_entry, thread_num)){
             printf("info string Warning: failed to create search thread %d.\n", i);
             free(thread_num);
             return; // Search with the threads that did start

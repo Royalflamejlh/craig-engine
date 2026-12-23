@@ -204,6 +204,8 @@ typedef struct {
     i16 v[2][NNUE_HIDDEN];
     // King area each perspective was built for, see king_area in nnue.c
     i32 area[2];
+    // Position.acc_level it belongs to
+    i32 level;
 } Accumulator;
 
 // The moved, captured and castled pieces for a move, described as
@@ -214,7 +216,9 @@ typedef struct {
     u8 sub_count, add_count;
 } FeatureDelta;
 
-#define NNUE_MAX_PENDING 8
+#define NNUE_MAX_PENDING 8  // Moves that an accumulator may be behind
+#define NNUE_ACC_SAVED   8  // Accumulators kept for taking moves back, power of 2
+#define NNUE_DELTAS      128 // More than both of them together can reach back, power of 2
 
 typedef struct {            //Each size of 2 array contains {Black, White}
     u64 pawn[2];     
@@ -240,9 +244,13 @@ typedef struct {            //Each size of 2 array contains {Black, White}
 
     i32 material_eval;
 
-    Accumulator acc; //NNUE accumulator, behind the board by the pending moves
-    FeatureDelta acc_pending[NNUE_MAX_PENDING]; //Moves made since acc was up to date, oldest first
-    i32 acc_pending_cnt;
+    // NNUE accumulators of this position or earlier ones on the line, a ring
+    // with the newest at acc_top. Each evaluated position gets its own, so
+    // taking moves back only has to drop them
+    Accumulator acc[NNUE_ACC_SAVED];
+    i32 acc_top, acc_cnt;
+    i32 acc_level; //Moves made since the accumulator was built from scratch
+    FeatureDelta acc_delta[NNUE_DELTAS]; //What each of these moves changed, by level
 
     Stage stage; //The stage of the game
 
