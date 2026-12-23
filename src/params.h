@@ -27,6 +27,32 @@ static const i32 OPN_GAME_MOVES         = 8;    // Moves that count as early gam
 static const u32 END_GAME_PIECES        = 16;   // Pieces left to count as late game
 
 /**
+ * Use of the network's extra outputs. Only networks that have them are
+ * affected. Defines, so that a test build can set them with -D
+ */
+#ifndef POLICY_DEPTH
+#define POLICY_DEPTH        4     // Lowest depth at which the policy layer orders the moves
+#endif
+#ifndef POLICY_WEIGHT
+#define POLICY_WEIGHT       2000  // Ordering score of a policy output of 1
+#endif
+#define POLICY_MAX          16000 // Largest ordering score from the policy, stays under the killer bonus
+#ifndef UNCERTAINTY_AVERAGE
+#define UNCERTAINTY_AVERAGE 180   // Uncertainty at which the reverse futility margin is left alone
+#endif
+#ifndef UNCERTAINTY_WEIGHT
+#define UNCERTAINTY_WEIGHT  60    // Percent that the margin grows when the uncertainty is twice the average
+#endif
+#define RFP_MIN_PERCENT     50
+#define RFP_MAX_PERCENT     250
+#ifndef UNSETTLED_AVERAGE
+#define UNSETTLED_AVERAGE   300   // Chance in thousandths that deeper search changes the answer, for normal time use
+#endif
+#ifndef UNSETTLED_WEIGHT
+#define UNSETTLED_WEIGHT    60    // Percent more time when that chance is certain instead of zero
+#endif
+
+/**
  * Search Parameters
  */
 static const real64 SEARCH_REDUCTION_LEVEL = 0.75; // Part of the time budget used while the search is settled

@@ -197,6 +197,31 @@ static inline i32 eval_from_tt(i32 eval, u8 ply){
 }
 
 /*
+ * Scores every move up front with the policy layer of the network, which is
+ * too slow for the many nodes near the leaves. Returns how many moves are
+ * evaluated, for select_sort
+ */
+static u32 policy_sort(ThreadData *td, i8 depth, const Move *moveList, i32 *moveVals, u32 size, Move ttMove, u32 ply) {
+   if(depth < POLICY_DEPTH || !nnue_has_policy()) return 0;
+   i32 policy[MAX_MOVES];
+   nnue_policy(&td->pos, moveList, policy, size);
+   for(u32 i = 0; i < size; i++){
+      if(moveList[i] == ttMove){
+         moveVals[i] = TT_MOVE_BONUS;
+         continue;
+      }
+      moveVals[i] = eval_move(moveList[i], &td->pos);
+      if(GET_FLAGS(moveList[i]) & (CAPTURE | PROMOTION)) moveVals[i] += CAPTURE_MOVE_BONUS;
+      else {
+         i32 logit = (i32)((i64)policy[i] * POLICY_WEIGHT / (NNUE_QA * NNUE_QB));
+         moveVals[i] += MAX(-POLICY_MAX, MIN(POLICY_MAX, logit));
+         if(isKillerMove(&td->km, moveList[i], ply)) moveVals[i] += KILLER_MOVE_BONUS;
+      }
+   }
+   return size;
+}
+
+/*
  * Lazily evaluates and selects the next move. moveVals also feeds futility
  * pruning, so history is only added while comparing and never stored in it.
  */
@@ -481,6 +506,18 @@ static inline u8 futilityAllowed(const Position *pos, i32 alpha){
    return pos->stage != END_GAME || alpha >= 0;
 }
 
+/*
+ * How far above beta the evaluation has to be for reverse futility pruning.
+ * With a network that knows how unsure it is, more in positions it often
+ * gets wrong and less in calm ones
+ */
+static inline i32 rfp_margin(Position *pos, i32 depth){
+   if(!nnue_active) return RFP_MARGIN_CLASSICAL * depth;
+   if(!nnue_has_head(NNUE_UNCERTAINTY)) return RFP_MARGIN * depth;
+   i32 percent = 100 + (nnue_head(pos, NNUE_UNCERTAINTY) - UNCERTAINTY_AVERAGE) * UNCERTAINTY_WEIGHT / UNCERTAINTY_AVERAGE;
+   return RFP_MARGIN * depth * MAX(RFP_MIN_PERCENT, MIN(RFP_MAX_PERCENT, percent)) / 100;
+}
+
 // Null Move Search
 static inline i32 pruneNullMoves(ThreadData *td, i32 beta, i32 depth, i32 ply){
    #ifdef DEBUG
@@ -646,7 +683,7 @@ i32 pv_search(ThreadData *td, i32 alpha, i32 beta, i8 depth, u8 ply) {
    i32 bestScore = MIN_EVAL;
    b32 futil_pruned = FALSE;
    u8 exact = FALSE;
-   u32 evalIdx = 0; // Used for select sort
+   u32 evalIdx = policy_sort(td, depth, moveList, moveVals, size, ttMove, ply); // Used for select sort
    Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
    u32 quiet_cnt = 0;
    #ifdef DEBUG
@@ -971,7 +1008,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
 
    // Reverse futility pruning, far enough above beta near the leaves no reply
    // is expected to bring the score back down
-   if(can_rfp && static_eval - (nnue_active ? RFP_MARGIN : RFP_MARGIN_CLASSICAL) * depth >= beta) return beta;
+   if(can_rfp && static_eval - rfp_margin(pos, depth) >= beta) return beta;
 
    //Null move prunin'
    if(can_null && static_eval >= (beta - NMR_MARGIN)){
@@ -992,7 +1029,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    Position prev_pos = td->pos;
    #endif
 
-   u32 evalIdx = 0;
+   u32 evalIdx = policy_sort(td, depth, moveList, moveVals, size, ttMove, ply);
    Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
    u32 quiet_cnt = 0;
    for (u32 i = 0; i < size; i++)  {

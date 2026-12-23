@@ -16,6 +16,7 @@ between the last layer and the output, it says nothing about pawns.
 
 Commands:
   train       train a network from datagen files
+  outputs     add uncertainty, unsettled, breadth and policy outputs to a network
   random-net  write a tiny random network (pipeline testing only)
   rescale     multiply a network's output by a factor
   check       print the quantized eval of a FEN, mirrors the C engine
@@ -167,10 +168,10 @@ def load_dataset(paths, cache, jobs=4):
     return data
 
 
-def split_validation(shards):
+def split_validation(shards, fraction=None):
     """Holds out the end of every shard. Neighbouring lines come from the
     same game, a random split would put near copies in both halves."""
-    fraction = min(0.1, max(0.01, 1024 / max(1, sum(shards))))
+    fraction = fraction or min(0.1, max(0.01, 1024 / max(1, sum(shards))))
     train_rows, val_rows = [], []
     start = 0
     for size in shards:
@@ -440,6 +441,196 @@ def train(args):
     print(f"exported network to {args.out}")
 
 
+def load_deep(paths, jobs):
+    """Reads deep datagen files: features, score, best move, the score and move
+    at every depth, and every legal move with its score at a low depth."""
+    with multiprocessing.Pool(min(jobs, len(paths))) as pool:
+        parts = pool.map(parse_deep, paths, chunksize=1)
+    rows = [row for part in parts for row in part]
+    print(f"loaded {len(rows)} deep positions")
+    return rows, np.array([len(part) for part in parts])
+
+
+def parse_deep(path):
+    rows = []
+    with open(path) as f:
+        for line in f:
+            fields = line.rstrip("\n").split(";")
+            if len(fields) < 7:
+                continue
+            white, black, wtm = fen_features(fields[0])
+            row = white if wtm else black
+            piece_at = {f % 64: f // 64 for f in row}
+            turn = 0 if wtm else 56
+
+            def index(move):
+                source = (ord(move[0]) - 97 + (ord(move[1]) - 49) * 8) ^ turn
+                target = (ord(move[2]) - 97 + (ord(move[3]) - 49) * 8) ^ turn
+                return piece_at[source] * 64 + target, target in piece_at
+
+            depths = [part.split(":") for part in fields[5].split()]
+            moves = [part.split(":") for part in fields[6].split()]
+            targets = [index(m) for m, _ in moves]
+            rows.append((row, int(fields[1]), index(fields[4])[0], fields[3] == "q",
+                         [m for m, _ in depths], [int(s) for _, s in depths],
+                         [t[0] for t in targets], sum(t[1] for t in targets),
+                         [int(s) for _, s in moves]))
+    return rows
+
+
+def activations(net, us):
+    """Output layer inputs of a finished network, 0 to 1, and the buckets."""
+    inputs = Inputs(us, net["mirror"], net["l1"].shape[0])
+    inputs.areas = net["king_areas"].astype(np.int64)
+    w1, b1 = (net["l1"] / QA).astype(np.float32), (net["l1_bias"] / QA).astype(np.float32)
+    acts = []
+    for start in range(0, len(us), 8192):
+        batch = inputs.batch(np.arange(start, min(len(us), start + 8192)))
+        halves = []
+        for matrix, area in batch[:2]:
+            pre = np.zeros((len(matrix), net["hidden"]), dtype=np.float32) + b1
+            for a in np.unique(area):
+                rows = np.flatnonzero(area == a)
+                pre[rows] += matrix[rows] @ w1[a]
+            halves.append(np.clip(pre, 0, 1))
+        act = np.concatenate(halves, axis=1)
+        acts.append(act * act if net["screlu"] else act)
+    king = inputs.king_squares(us).astype(np.int64)
+    flips = ((king & 7) > 3) & net["mirror"]
+    return np.concatenate(acts), buckets_of((us != PAD).sum(axis=1), net["l2"].shape[1]), flips
+
+
+def ridge(x, y, strength):
+    """Least squares with a penalty on the weights, not on the constant."""
+    mean_x, mean_y = x.mean(axis=0), y.mean()
+    centred = (x - mean_x).astype(np.float64)
+    w = np.linalg.solve(centred.T @ centred + strength * np.eye(x.shape[1]),
+                        centred.T @ (y - mean_y))
+    return w, mean_y - mean_x @ w
+
+
+def explained(prediction, y):
+    return 1 - np.mean((prediction - y) ** 2) / np.var(y)
+
+
+def outputs(args):
+    """Adds uncertainty, unsettled, breadth and policy outputs to a finished
+    network. Its score stays exactly as it is, the outputs only read the
+    accumulator. Reports whether they predict held out positions better than
+    simple rules do."""
+    net = read_net(args.net)
+    rows, sizes = load_deep(find_data(args.data), args.jobs)
+    train_rows, val_rows = split_validation(sizes, 0.1)
+    us = np.full((len(rows), MAX_FEATURES), PAD, dtype=np.uint16)
+    for i, row in enumerate(rows):
+        us[i, :len(row[0])] = row[0]
+    act, bucket, flip = activations(net, us)
+    w, b = net["l2"][0] / QB, net["l2_bias"][0] / (QA * QB)
+    value = ((act * w[bucket]).sum(axis=1) + b[bucket]) * SCALE
+
+    # Labels are at 1000 per pawn, a rescaled network is not
+    score = np.array([r[1] for r in rows]) * args.label_scale
+    depths = np.array([r[5] for r in rows]) * args.label_scale
+    # The answer changed: the score moved a lot, or another move is best and
+    # the score moved a little
+    jump = np.abs(depths[:, -1] - depths[:, args.shallow - 1])
+    other = np.array([r[4][-1] != r[4][args.shallow - 1] for r in rows])
+    unsettled = (jump > args.close) | (other & (jump > args.close / 3))
+    moves_near = np.array([sum(s >= max(r[8]) - args.close / args.label_scale for s in r[8])
+                           for r in rows])
+    captures = np.array([r[7] for r in rows])
+    targets = {
+        "uncertainty": np.minimum(np.abs(score - value), args.cap),
+        "unsettled": 1000.0 * unsettled,
+        "breadth": 100.0 * np.minimum(moves_near, 20),
+    }
+
+    rules = np.stack([(us != PAD).sum(axis=1), captures,
+                      captures > 0, np.array([len(r[8]) for r in rows]), np.abs(value),
+                      np.abs(value) ** 2 / 1e4], axis=1).astype(np.float64)
+    heads, biases = [net["l2"][0]], [net["l2_bias"][0]]
+    is_train = np.zeros(len(rows), bool)
+    is_train[train_rows] = True
+    print("share of the variance explained on held out positions")
+    print(f"{'output':12s} {'average':>8s} {'rules':>8s} {'network':>8s}")
+    for name, y in targets.items():
+        y = y.astype(np.float64)
+        rw, rb = ridge(rules[train_rows], y[train_rows], 1.0)
+        shared_w, shared_b = ridge(act[train_rows], y[train_rows], args.ridge)
+        head_w = np.zeros((net["l2"].shape[1], act.shape[1]))
+        head_b = np.zeros(net["l2"].shape[1])
+        for k in range(len(head_b)):
+            # Every bucket corrects the shared answer with its own positions
+            sel = is_train & (bucket == k)
+            head_w[k], head_b[k] = shared_w, shared_b
+            if sel.sum() > 100:
+                rest = y[sel] - act[sel] @ shared_w - shared_b
+                dw, db = ridge(act[sel], rest, args.ridge * 10)
+                head_w[k] += dw
+                head_b[k] += db
+        prediction = (act[val_rows] * head_w[bucket[val_rows]]).sum(axis=1) + head_b[bucket[val_rows]]
+        print(f"{name:12s} {y.mean():8.0f} {explained(rules[val_rows] @ rw + rb, y[val_rows]):8.3f} "
+              f"{explained(prediction, y[val_rows]):8.3f}")
+        layer, bias = quantize_layer(head_w / SCALE, head_b / SCALE, QB)
+        heads.append(layer)
+        biases.append(bias)
+    net["l2"], net["l2_bias"] = np.stack(heads), np.stack(biases)
+    if args.policy:
+        net["policy"], net["policy_bias"] = train_policy(args, rows, act, flip, train_rows, val_rows)
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
+
+
+def train_policy(args, rows, act, flip, train_rows, val_rows):
+    """One output per piece type and target square, trained to pick the best
+    move among the legal ones."""
+    width = max(len(r[6]) for r in rows)
+    legal = np.full((len(rows), width), POLICY, dtype=np.int64)
+    best = np.zeros(len(rows), dtype=np.int64)
+    for i, r in enumerate(rows):
+        indices = np.array(r[6])
+        if flip[i]:
+            indices = indices ^ 7
+        legal[i, :len(indices)] = indices
+        best[i] = r[6].index(r[2])
+    params = {"w": np.zeros((POLICY + 1, act.shape[1]), dtype=np.float32),
+              "b": np.zeros(POLICY + 1, dtype=np.float32)}
+    opts = {k: Adam(v.shape, args.lr) for k, v in params.items()}
+
+    def logits(sel):
+        full = act[sel] @ params["w"].T + params["b"]
+        out = np.take_along_axis(full, legal[sel], axis=1)
+        out[legal[sel] == POLICY] = -1e9
+        return out
+
+    def report(epoch):
+        order = np.argsort(-logits(val_rows), axis=1)
+        place = (order == best[val_rows][:, None]).argmax(axis=1)
+        print(f"policy epoch {epoch:2d}: best move first {np.mean(place == 0):.3f}, "
+              f"in the first three {np.mean(place < 3):.3f}", flush=True)
+
+    rng = np.random.default_rng(1)
+    for epoch in range(1, args.epochs + 1):
+        if epoch == int(args.epochs * 0.7):
+            for opt in opts.values():
+                opt.lr *= 0.2
+        order = rng.permutation(train_rows)
+        for start in range(0, len(order) - 1023, 1024):
+            sel = order[start:start + 1024]
+            z = logits(sel)
+            p = np.exp(z - z.max(axis=1, keepdims=True))
+            p /= p.sum(axis=1, keepdims=True)
+            p[np.arange(len(sel)), best[sel]] -= 1
+            p[legal[sel] == POLICY] = 0
+            grad = np.zeros((len(sel), POLICY + 1), dtype=np.float32)
+            np.add.at(grad, (np.arange(len(sel))[:, None], legal[sel]), p / len(sel))
+            opts["w"].step(params["w"], grad.T @ act[sel])
+            opts["b"].step(params["b"], grad.sum(axis=0))
+        if epoch % 5 == 0 or epoch == args.epochs:
+            report(epoch)
+    return quantize_layer(params["w"][:POLICY], params["b"][:POLICY], QB)
+
+
 def quantize_layer(w, b, scale):
     return (np.clip(np.round(w * scale), -32768, 32767).astype(np.int32),
             np.round(np.asarray(b, dtype=np.float64) * QA * QB).astype(np.int64))
@@ -639,6 +830,24 @@ def main():
     p.add_argument("--resume", action="store_true",
                    help="continue an interrupted run from <out>.ckpt.npz")
     p.set_defaults(func=train)
+
+    p = sub.add_parser("outputs")
+    p.add_argument("--net", required=True, help="finished network, its score is kept")
+    p.add_argument("--data", nargs="+", required=True, help="files of deep datagen runs")
+    p.add_argument("--out", required=True)
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--label-scale", type=float, default=1.0,
+                   help="factor on every score, to bring labels to the network's scale")
+    p.add_argument("--shallow", type=int, default=4,
+                   help="depth whose answer is compared with the last one")
+    p.add_argument("--close", type=float, default=200,
+                   help="score difference that counts as another answer, in the network's units")
+    p.add_argument("--cap", type=float, default=2000, help="largest uncertainty")
+    p.add_argument("--ridge", type=float, default=30.0)
+    p.add_argument("--policy", action="store_true", help="add a policy layer as well")
+    p.add_argument("--epochs", type=int, default=30, help="for the policy layer")
+    p.add_argument("--lr", type=float, default=2e-3)
+    p.set_defaults(func=outputs)
 
     p = sub.add_parser("random-net")
     p.add_argument("--out", required=True)

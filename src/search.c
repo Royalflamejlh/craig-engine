@@ -227,7 +227,9 @@ void exit_search(){
  * Returns the time the search should take given its last iterations: the
  * budget times a factor that is worked out from scratch after each of them
  */
-static u32 wanted_search_time(ThreadData *td){
+static u32 wanted_search_time(ThreadData *td, u32 percent){
+    // Read every time, the timer sets it to 0 to stop the search
+    u32 budget = (u32)((u64)search_time * percent / 100);
     // If we have found a checkmate then we want to stop searching
     if(td->time_pref == HALT_TIME ||
         td->found_eval[td->depth] >= (CHECKMATE_VALUE-MAX_MOVES)) return 0;
@@ -249,9 +251,9 @@ static u32 wanted_search_time(ThreadData *td){
         else if(move_changes == 0 && range <= STABLE_EVAL_RANGE)  td->time_pref = REDUCE_TIME;
     }
 
-    if(td->time_pref == REDUCE_TIME) return (u32)((real64)search_time * SEARCH_REDUCTION_LEVEL);
-    if(td->time_pref == EXTEND_TIME) return (u32)((real64)search_time * SEARCH_EXTENSION_LEVEL);
-    return search_time;
+    if(td->time_pref == REDUCE_TIME) return (u32)((real64)budget * SEARCH_REDUCTION_LEVEL);
+    if(td->time_pref == EXTEND_TIME) return (u32)((real64)budget * SEARCH_EXTENSION_LEVEL);
+    return budget;
 }
 
 /*
@@ -282,6 +284,13 @@ i32 search_loop(ThreadData *td){
     if(search_depth == 0){
         printf("info string Warning search depth was 0\n");
         return -1;
+    }
+
+    // More time for positions where a deeper search often finds something else
+    u32 time_percent = 100;
+    if(nnue_has_head(NNUE_UNSETTLED)){
+        i32 chance = MAX(0, MIN(1000, nnue_head(&td->pos, NNUE_UNSETTLED)));
+        time_percent = (u32)(100 + (chance - UNSETTLED_AVERAGE) * UNSETTLED_WEIGHT / 1000);
     }
 
     // Begin Search
@@ -320,7 +329,7 @@ i32 search_loop(ThreadData *td){
         // Gate on best_move_found rather than this depth's update: a search
         // whose updates are rejected must still stop once the budget is
         // half spent instead of running until the hard timer or later
-        if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= wanted_search_time(td) / 2)
+        if(can_shorten && best_move_found && ((u32)(millis() - start_time) >= wanted_search_time(td, time_percent) / 2)
             && try_finalize_search()){ // If over 50% of the time has elapsed we stop the search
             stopTimerThread();
             break;
