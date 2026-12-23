@@ -23,9 +23,11 @@
 #define NNUE_INPUT 768
 
 // Quantization: first layer is scaled by NNUE_QA, output weights by
-// NNUE_QB, the output bias by both. NNUE_SCALE converts to centipawns.
+// NNUE_QB, the output bias by both. NNUE_SCALE converts to the units of
+// the labels, a file can bring its own.
 #define NNUE_QA    255
 #define NNUE_QB    64
+#define NNUE_QA_SMALL 127 // Instead of NNUE_QA in networks with 8 bit weights
 #define NNUE_SCALE 400
 
 #define NNUE_MAX_AREAS   16
@@ -47,7 +49,8 @@ typedef enum {
 //   i16 l2_weights[2 * hidden]           (side to move half first)
 //   i32 l2_bias
 // Version 2 adds after the hidden count
-//   u32 flags, u32 king areas, u32 output buckets, u32 heads
+//   u32 flags, u32 king areas, u32 output buckets, u32 heads,
+//   u32 scale (instead of NNUE_SCALE)
 //   u8  king area of each square, from the own side (64 bytes)
 // then has l1_weights for every king area, l1_biases, and
 //   i16 l2_weights[heads][buckets][2 * hidden], i32 l2_bias[heads][buckets]
@@ -56,9 +59,11 @@ typedef enum {
 #define NNUE_MAGIC   0x4E4E5243u // "CRNN"
 #define NNUE_VERSION 1u
 #define NNUE_VERSION_2 2u
+#define NNUE_HEADER_2 100 // Bytes before the weights
 #define NNUE_FLAG_SCRELU 1u
 #define NNUE_FLAG_MIRROR 2u
 #define NNUE_FLAG_POLICY 4u
+#define NNUE_FLAG_SMALL  8u // l1_weights, l2_weights and policy are i8, scaled for NNUE_QA_SMALL
 
 // Loaded at startup from the working directory when present,
 // overriding the embedded network

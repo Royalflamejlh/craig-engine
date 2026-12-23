@@ -19,17 +19,24 @@ extern const unsigned int  nnue_embedded_net_size;
 
 typedef i16 Row[NNUE_HIDDEN];
 
+typedef i8 SmallRow[NNUE_HIDDEN];
+
 static Row* l1_weights = NULL; // NNUE_INPUT rows for every king area
+static SmallRow* l1_small = NULL; // The same for a network with 8 bit weights
 static void* l1_block = NULL;  // The allocation they are in
 static _Alignas(64) i16 l1_biases[NNUE_HIDDEN];
 static _Alignas(64) i16 l2_weights[NNUE_HEADS][NNUE_MAX_BUCKETS][2 * NNUE_HIDDEN];
 static i32 l2_bias[NNUE_HEADS][NNUE_MAX_BUCKETS];
+static _Alignas(64) i8  l2_small[NNUE_HEADS][NNUE_MAX_BUCKETS][2 * NNUE_HIDDEN];
 static _Alignas(64) i16 policy_weights[NNUE_POLICY][2 * NNUE_HIDDEN];
+static _Alignas(64) i8  policy_small[NNUE_POLICY][2 * NNUE_HIDDEN];
 static i32 policy_bias[NNUE_POLICY];
 
 static u8  king_areas[BOARD_SIZE]; // Of each king square, seen from the own side
 static b32 mirror, screlu, has_policy;
+static b32 small_weights; // 8 bit weights, and activations up to NNUE_QA_SMALL
 static u32 bucket_count = 1, head_count = 1;
+static i32 output_scale = NNUE_SCALE;
 
 static u32 read_u32(const unsigned char* buf){
     return (u32)buf[0] | ((u32)buf[1] << 8) | ((u32)buf[2] << 16) | ((u32)buf[3] << 24);
@@ -42,6 +49,13 @@ static i16 read_i16(const unsigned char* buf){
 static const unsigned char* read_row(const unsigned char* buf, i16* out, i32 count){
     for(i32 i = 0; i < count; i++, buf += 2) out[i] = read_i16(buf);
     return buf;
+}
+
+// A row of weights, into whichever of the two tables this network uses
+static const unsigned char* read_weights(const unsigned char* buf, i16* wide, i8* narrow, i32 count, b32 is_small){
+    if(!is_small) return read_row(buf, wide, count);
+    memcpy(narrow, buf, count);
+    return buf + count;
 }
 
 /*
@@ -64,7 +78,7 @@ static b32 nnue_parse(const unsigned char* buf, size_t size){
     const u32 version = size >= 16 ? read_u32(buf + 4) : 0;
     if(size < 16 || read_u32(buf) != NNUE_MAGIC || read_u32(buf + 8) != NNUE_INPUT
         || (version != NNUE_VERSION && version != NNUE_VERSION_2)
-        || (version == NNUE_VERSION_2 && size < 96)){
+        || (version == NNUE_VERSION_2 && size < NNUE_HEADER_2)){
         printf("info string NNUE network rejected: not a compatible network file\n");
         return FALSE;
     }
@@ -73,27 +87,31 @@ static b32 nnue_parse(const unsigned char* buf, size_t size){
             read_u32(buf + 12), NNUE_HIDDEN);
         return FALSE;
     }
-    u32 flags = 0, areas = 1, buckets = 1, heads = 1;
+    u32 flags = 0, areas = 1, buckets = 1, heads = 1, scale = NNUE_SCALE;
     u8 new_areas[BOARD_SIZE] = {0};
     if(version == NNUE_VERSION_2){
         flags   = read_u32(buf + 16);
         areas   = read_u32(buf + 20);
         buckets = read_u32(buf + 24);
         heads   = read_u32(buf + 28);
-        memcpy(new_areas, buf + 32, BOARD_SIZE);
-        b32 ok = !(flags & ~(NNUE_FLAG_SCRELU | NNUE_FLAG_MIRROR | NNUE_FLAG_POLICY))
+        scale   = read_u32(buf + 32);
+        memcpy(new_areas, buf + 36, BOARD_SIZE);
+        b32 ok = !(flags & ~(NNUE_FLAG_SCRELU | NNUE_FLAG_MIRROR | NNUE_FLAG_POLICY | NNUE_FLAG_SMALL))
             && areas >= 1 && areas <= NNUE_MAX_AREAS && buckets >= 1 && buckets <= NNUE_MAX_BUCKETS
-            && heads >= 1 && heads <= NNUE_HEADS;
+            && heads >= 1 && heads <= NNUE_HEADS && scale >= 1 && scale <= 65536;
         for(i32 i = 0; i < BOARD_SIZE; i++) ok = ok && new_areas[i] < areas;
         if(!ok){
             printf("info string NNUE network rejected: it needs features this build does not have\n");
             return FALSE;
         }
     }
-    const size_t header = version == NNUE_VERSION_2 ? 96 : 16;
-    const size_t output = (size_t)2 * NNUE_HIDDEN * 2 + 4;
+    const b32 is_small = (flags & NNUE_FLAG_SMALL) != 0;
+    const size_t header = version == NNUE_VERSION_2 ? NNUE_HEADER_2 : 16;
+    const size_t weight = is_small ? 1 : 2; // Bytes, biases are never small
+    const size_t out_row = (size_t)2 * NNUE_HIDDEN * weight;
+    const size_t output = out_row + 4;
     const size_t expected = header
-        + (size_t)areas * NNUE_INPUT * NNUE_HIDDEN * 2
+        + (size_t)areas * NNUE_INPUT * NNUE_HIDDEN * weight
         + (size_t)NNUE_HIDDEN * 2
         + output * heads * buckets
         + (flags & NNUE_FLAG_POLICY ? output * NNUE_POLICY : 0);
@@ -102,17 +120,17 @@ static b32 nnue_parse(const unsigned char* buf, size_t size){
         return FALSE;
     }
 
-    // The sums of the output layers are checked in the file itself
+    // The sums of the output layers are checked in the file itself. 8 bits can
+    // not reach the limit with any size that is allowed
     const i64 max_activation = flags & NNUE_FLAG_SCRELU ? NNUE_QA * NNUE_QA : NNUE_QA;
-    const unsigned char* l2 = buf + header + ((size_t)areas * NNUE_INPUT + 1) * NNUE_HIDDEN * 2;
+    const unsigned char* l2 = buf + header + (size_t)areas * NNUE_INPUT * NNUE_HIDDEN * weight + NNUE_HIDDEN * 2;
     const unsigned char* policy = l2 + output * heads * buckets;
-    for(u32 i = 0; i < heads * buckets + (flags & NNUE_FLAG_POLICY ? NNUE_POLICY : 0); i++){
-        const u32 outputs = heads * buckets;
+    const u32 outputs = heads * buckets;
+    for(u32 i = 0; !is_small && i < outputs + (flags & NNUE_FLAG_POLICY ? NNUE_POLICY : 0); i++){
         i16 row[2 * NNUE_HIDDEN];
-        read_row(i < outputs ? l2 + (size_t)i * 4 * NNUE_HIDDEN : policy + (size_t)(i - outputs) * 4 * NNUE_HIDDEN,
-            row, 2 * NNUE_HIDDEN);
-        const unsigned char* bias = i < outputs ? l2 + (size_t)outputs * 4 * NNUE_HIDDEN + 4 * (size_t)i
-            : policy + (size_t)NNUE_POLICY * 4 * NNUE_HIDDEN + 4 * (size_t)(i - outputs);
+        read_row(i < outputs ? l2 + i * out_row : policy + (i - outputs) * out_row, row, 2 * NNUE_HIDDEN);
+        const unsigned char* bias = i < outputs ? l2 + outputs * out_row + 4 * (size_t)i
+            : policy + NNUE_POLICY * out_row + 4 * (size_t)(i - outputs);
         if(!fits_i32(row, (i32)read_u32(bias), max_activation)){
             printf("info string NNUE network rejected: its output weights are too large\n");
             return FALSE;
@@ -120,29 +138,34 @@ static b32 nnue_parse(const unsigned char* buf, size_t size){
     }
 
     // Aligned by hand, Windows has no aligned_alloc
-    void* new_block = malloc((size_t)areas * NNUE_INPUT * sizeof(Row) + 63);
+    void* new_block = malloc((size_t)areas * NNUE_INPUT * NNUE_HIDDEN * weight + 63);
     if(new_block == NULL) return FALSE;
     free(l1_block);
     l1_block = new_block;
-    l1_weights = (Row*)(((uintptr_t)new_block + 63) & ~(uintptr_t)63);
+    void* aligned = (void*)(((uintptr_t)new_block + 63) & ~(uintptr_t)63);
+    l1_weights = is_small ? NULL : aligned;
+    l1_small   = is_small ? aligned : NULL;
 
     buf += header;
-    for(u32 f = 0; f < areas * NNUE_INPUT; f++) buf = read_row(buf, l1_weights[f], NNUE_HIDDEN);
+    for(u32 f = 0; f < areas * NNUE_INPUT; f++)
+        buf = read_weights(buf, is_small ? NULL : l1_weights[f], is_small ? l1_small[f] : NULL, NNUE_HIDDEN, is_small);
     buf = read_row(buf, l1_biases, NNUE_HIDDEN);
     for(u32 h = 0; h < heads; h++)
-        for(u32 b = 0; b < buckets; b++) buf = read_row(buf, l2_weights[h][b], 2 * NNUE_HIDDEN);
+        for(u32 b = 0; b < buckets; b++) buf = read_weights(buf, l2_weights[h][b], l2_small[h][b], 2 * NNUE_HIDDEN, is_small);
     for(u32 h = 0; h < heads; h++)
         for(u32 b = 0; b < buckets; b++, buf += 4) l2_bias[h][b] = (i32)read_u32(buf);
     has_policy = (flags & NNUE_FLAG_POLICY) != 0;
     if(has_policy){
-        for(i32 i = 0; i < NNUE_POLICY; i++) buf = read_row(buf, policy_weights[i], 2 * NNUE_HIDDEN);
+        for(i32 i = 0; i < NNUE_POLICY; i++) buf = read_weights(buf, policy_weights[i], policy_small[i], 2 * NNUE_HIDDEN, is_small);
         for(i32 i = 0; i < NNUE_POLICY; i++, buf += 4) policy_bias[i] = (i32)read_u32(buf);
     }
+    small_weights = is_small;
     memcpy(king_areas, new_areas, sizeof(king_areas));
     mirror = (flags & NNUE_FLAG_MIRROR) != 0;
     screlu = (flags & NNUE_FLAG_SCRELU) != 0;
     bucket_count = buckets;
     head_count = heads;
+    output_scale = scale;
     return TRUE;
 }
 
@@ -225,10 +248,33 @@ static void refresh_perspective(Position* pos, Accumulator* acc, i32 perspective
     memcpy(v, l1_biases, sizeof(l1_biases));
     for(u64 pieces = pos->color[0] | pos->color[1]; pieces; pieces &= pieces - 1){
         i32 square = __builtin_ctzll(pieces);
-        const i16* w = l1_weights[feature_index(pieceToIndex[(i32)pos->charBoard[square]], square, perspective, area)];
-        for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] + w[i]);
+        i32 feature = feature_index(pieceToIndex[(i32)pos->charBoard[square]], square, perspective, area);
+        if(small_weights){
+            const i8* w = l1_small[feature];
+            for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] + w[i]);
+        }
+        else{
+            const i16* w = l1_weights[feature];
+            for(i32 i = 0; i < NNUE_HIDDEN; i++) v[i] = (i16)(v[i] + w[i]);
+        }
     }
 }
+
+/*
+ * Subtracts the rows s0 and s1 and adds a0 and a1, the second ones are -1
+ * when there is none
+ */
+#define DEFINE_APPLY(name, WeightRow, weight_t)                                                                         \
+static inline void name(i16* d, const i16* v, const WeightRow* rows, i32 s0, i32 a0, i32 s1, i32 a1){                   \
+    const weight_t *ws0 = rows[s0], *wa0 = rows[a0];                                                                    \
+    const weight_t *ws1 = s1 >= 0 ? rows[s1] : NULL, *wa1 = a1 >= 0 ? rows[a1] : NULL;                                  \
+    if(ws1 && wa1) for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - ws0[i] + wa0[i] - ws1[i] + wa1[i]);         \
+    else if(ws1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - ws0[i] + wa0[i] - ws1[i]);                  \
+    else if(wa1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - ws0[i] + wa0[i] + wa1[i]);                  \
+    else           for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - ws0[i] + wa0[i]);                           \
+}
+DEFINE_APPLY(apply_wide, Row, i16)
+DEFINE_APPLY(apply_small, SmallRow, i8)
 
 /*
  * Writes one perspective of the accumulator src to dst, moved on by one move.
@@ -244,17 +290,12 @@ static void acc_apply(Accumulator* dst, const Accumulator* src, i32 p, const Fea
 
     const i32 area = src->area[p];
     dst->area[p] = area;
-    i16* d = dst->v[p];
-    const i16* v = src->v[p];
-    const i16* s0 = l1_weights[feature_index(sub_piece[0], sub_square[0], p, area)];
-    const i16* a0 = l1_weights[feature_index(add_piece[0], add_square[0], p, area)];
-    const i16* s1 = sub_count == 2 ? l1_weights[feature_index(sub_piece[1], sub_square[1], p, area)] : NULL;
-    const i16* a1 = add_count == 2 ? l1_weights[feature_index(add_piece[1], add_square[1], p, area)] : NULL;
-
-    if(s1 && a1)  for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i] + a1[i]);
-    else if(s1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] - s1[i]);
-    else if(a1)   for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i] + a1[i]);
-    else          for(i32 i = 0; i < NNUE_HIDDEN; i++) d[i] = (i16)(v[i] - s0[i] + a0[i]);
+    const i32 s0 = feature_index(sub_piece[0], sub_square[0], p, area);
+    const i32 a0 = feature_index(add_piece[0], add_square[0], p, area);
+    const i32 s1 = sub_count == 2 ? feature_index(sub_piece[1], sub_square[1], p, area) : -1;
+    const i32 a1 = add_count == 2 ? feature_index(add_piece[1], add_square[1], p, area) : -1;
+    if(small_weights) apply_small(dst->v[p], src->v[p], l1_small, s0, a0, s1, a1);
+    else              apply_wide(dst->v[p], src->v[p], l1_weights, s0, a0, s1, a1);
 }
 
 /*
@@ -433,13 +474,34 @@ static inline i32 screlu_sum(const i16* restrict v, const i16* restrict w){
 }
 
 /*
- * Runs one output of the network on an accumulator that is up to date,
- * scaled by NNUE_QA * NNUE_QB
+ * With 8 bit weights the activations are 8 bit as well, squared ones lose
+ * their lowest 7 bits
  */
-static inline i32 output_sum(const Position* pos, const Accumulator* acc, const i16* weights, i32 bias){
+static inline i32 small_sum(const i16* restrict v, const i8* restrict w){
+    _Alignas(64) i8 act[NNUE_HIDDEN];
+    if(screlu) for(i32 i = 0; i < NNUE_HIDDEN; i++){
+        i16 clipped = v[i] < 0 ? 0 : (v[i] > NNUE_QA_SMALL ? NNUE_QA_SMALL : v[i]);
+        act[i] = (i8)((clipped * clipped) >> 7);
+    }
+    else for(i32 i = 0; i < NNUE_HIDDEN; i++) act[i] = (i8)(v[i] < 0 ? 0 : (v[i] > NNUE_QA_SMALL ? NNUE_QA_SMALL : v[i]));
+    i32 sum = 0;
+    for(i32 i = 0; i < NNUE_HIDDEN; i++) sum += act[i] * w[i];
+    return sum;
+}
+
+/*
+ * Runs one output of the network on an accumulator that is up to date. The
+ * result is scaled by NNUE_QB and the largest activation. Only one of the two
+ * weight pointers is used
+ */
+static inline i32 output_sum(const Position* pos, const Accumulator* acc, const i16* weights, const i8* narrow, i32 bias){
     i32 stm = pos->flags & TURN_MASK;
     const i16* us   = acc->v[stm];
     const i16* them = acc->v[!stm];
+    if(small_weights){
+        i32 sum = small_sum(us, narrow) + small_sum(them, narrow + NNUE_HIDDEN);
+        return (screlu ? sum * 128 / NNUE_QA_SMALL : sum) + bias;
+    }
     if(screlu) return (screlu_sum(us, weights) + screlu_sum(them, weights + NNUE_HIDDEN)) / NNUE_QA + bias;
     return crelu_sum(us, weights) + crelu_sum(them, weights + NNUE_HIDDEN) + bias;
 }
@@ -455,8 +517,8 @@ static inline u32 output_bucket(const Position* pos){
 static i32 run_head(Position* pos, NnueHead head){
     const Accumulator* acc = acc_update(pos);
     u32 bucket = output_bucket(pos);
-    i64 sum = output_sum(pos, acc, l2_weights[head][bucket], l2_bias[head][bucket]);
-    return (i32)(sum * NNUE_SCALE / (NNUE_QA * NNUE_QB));
+    i64 sum = output_sum(pos, acc, l2_weights[head][bucket], l2_small[head][bucket], l2_bias[head][bucket]);
+    return (i32)(sum * output_scale / (small_weights ? NNUE_QA_SMALL * NNUE_QB : NNUE_QA * NNUE_QB));
 }
 
 /*
@@ -485,7 +547,7 @@ void nnue_policy(Position* pos, const Move* moves, i32* scores, u32 count){
     for(u32 i = 0; i < count; i++){
         i32 type = pieceToIndex[(i32)pos->charBoard[GET_FROM(moves[i])]] % BLACK_PAWN;
         i32 index = type * BOARD_SIZE + (GET_TO(moves[i]) ^ flip);
-        scores[i] = output_sum(pos, acc, policy_weights[index], policy_bias[index]);
+        scores[i] = output_sum(pos, acc, policy_weights[index], policy_small[index], policy_bias[index]);
     }
 }
 

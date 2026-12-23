@@ -19,6 +19,8 @@ Commands:
   outputs     add uncertainty, unsettled, breadth and policy outputs to a network
   random-net  write a tiny random network (pipeline testing only)
   rescale     multiply a network's output by a factor
+  shrink      convert a network to 8 bit weights
+  widen       double the neurons without changing the output (speed tests)
   check       print the quantized eval of a FEN, mirrors the C engine
   embed       generate src/nnue/nnue_net.c from a network file
 
@@ -46,7 +48,8 @@ WDL_SCALE = 2600    # fits datagen results against scores at 1000 per pawn
 MAGIC = 0x4E4E5243  # "CRNN"
 VERSION = 1
 VERSION_2 = 2       # with the options below, see src/nnue/nnue.h
-FLAG_SCRELU, FLAG_MIRROR, FLAG_POLICY = 1, 2, 4
+FLAG_SCRELU, FLAG_MIRROR, FLAG_POLICY, FLAG_SMALL = 1, 2, 4, 8
+QA_SMALL = 127      # instead of QA in networks with 8 bit weights
 POLICY = 6 * 64
 UNKNOWN = 2         # result of a game that was cut off
 MAX_FEATURES = 32   # 32 pieces at most
@@ -242,9 +245,9 @@ def buckets_of(pieces, count):
 class Model:
     """The float network and its gradients."""
 
-    def __init__(self, hidden, areas, buckets, mirror, screlu, rng):
+    def __init__(self, hidden, areas, buckets, mirror, screlu, rng, small=False):
         self.hidden, self.areas, self.buckets = hidden, areas, buckets
-        self.mirror, self.screlu = mirror, screlu
+        self.mirror, self.screlu, self.small = mirror, screlu, small
         # He-style init, each perspective has at most 32 active inputs
         self.p = {
             "w1": (rng.standard_normal((INPUT, hidden)) * np.sqrt(1.0 / 24)).astype(np.float32),
@@ -263,12 +266,13 @@ class Model:
         if (net["hidden"], net["l1"].shape[0], net["mirror"], net["screlu"]) != (
                 self.hidden, self.areas, self.mirror, self.screlu):
             sys.exit("the --init network has another layout")
-        self.p["w1"][:] = net["l1"].mean(axis=0) / QA
+        qa = QA_SMALL if net["small"] else QA
+        self.p["w1"][:] = net["l1"].mean(axis=0) / qa
         if self.areas > 1:
-            self.p["area"][:] = net["l1"] / QA - self.p["w1"]
-        self.p["b1"][:] = net["l1_bias"] / QA
+            self.p["area"][:] = net["l1"] / qa - self.p["w1"]
+        self.p["b1"][:] = net["l1_bias"] / qa
         self.p["w2"][:] = net["l2"][0] / QB    # one bucket spreads to all of them
-        self.p["b2"][:] = net["l2_bias"][0] / (QA * QB)
+        self.p["b2"][:] = net["l2_bias"][0] / (qa * QB)
 
     def accumulate(self, x):
         matrix, area = x
@@ -313,18 +317,22 @@ class Model:
         return grads
 
     def clip(self):
-        for key in ("w1", "area", "w2"):
-            if key in self.p:
-                np.clip(self.p[key], -WEIGHT_CLIP, WEIGHT_CLIP, out=self.p[key])
+        # 127 stands for 1 in the first layer of a network with 8 bit weights
+        limit = 1.0 if self.small else WEIGHT_CLIP
+        np.clip(self.p["w1"], -limit, limit, out=self.p["w1"])
+        np.clip(self.p["w2"], -WEIGHT_CLIP, WEIGHT_CLIP, out=self.p["w2"])
+        if self.areas > 1:
+            np.clip(self.p["area"], -limit - self.p["w1"], limit - self.p["w1"],
+                    out=self.p["area"])
 
     def first_layer(self):
         """The first layer of every area, as the engine stores it."""
         w1 = self.p["w1"][None]
-        return np.clip(w1 + self.p["area"], -WEIGHT_CLIP, WEIGHT_CLIP) if self.areas > 1 else w1
+        return w1 + self.p["area"] if self.areas > 1 else w1
 
     def quantize(self):
         return make_net(self.first_layer(), self.p["b1"], self.p["w2"][None], self.p["b2"][None],
-                        self.mirror, self.screlu)
+                        self.mirror, self.screlu, self.small)
 
 
 def find_data(patterns):
@@ -355,7 +363,7 @@ def train(args):
     warn_hidden(args.hidden)
 
     model = Model(args.hidden, args.areas, args.buckets, args.mirror, args.screlu,
-                  np.random.default_rng(42))
+                  np.random.default_rng(42), args.small)
     if args.init:
         model.load(read_net(args.init))
         print(f"warm start from {args.init}")
@@ -382,7 +390,7 @@ def train(args):
     checkpoint = args.out + ".ckpt.npz"
     settings = [str(x) for x in (args.hidden, args.epochs, batch, args.loss, args.lr, n,
                                  args.wdl_scale, args.label_scale, args.buckets, args.areas,
-                                 args.mirror, args.screlu, args.result_share)]
+                                 args.mirror, args.screlu, args.result_share, args.small)]
     first_epoch = 1
     if args.resume:
         state = np.load(checkpoint)
@@ -480,9 +488,10 @@ def parse_deep(path):
 
 def activations(net, us):
     """Output layer inputs of a finished network, 0 to 1, and the buckets."""
+    qa = QA_SMALL if net["small"] else QA
     inputs = Inputs(us, net["mirror"], net["l1"].shape[0])
     inputs.areas = net["king_areas"].astype(np.int64)
-    w1, b1 = (net["l1"] / QA).astype(np.float32), (net["l1_bias"] / QA).astype(np.float32)
+    w1, b1 = (net["l1"] / qa).astype(np.float32), (net["l1_bias"] / qa).astype(np.float32)
     acts = []
     for start in range(0, len(us), 8192):
         batch = inputs.batch(np.arange(start, min(len(us), start + 8192)))
@@ -519,14 +528,16 @@ def outputs(args):
     accumulator. Reports whether they predict held out positions better than
     simple rules do."""
     net = read_net(args.net)
+    args.small_net = net["small"]
     rows, sizes = load_deep(find_data(args.data), args.jobs)
     train_rows, val_rows = split_validation(sizes, 0.1)
     us = np.full((len(rows), MAX_FEATURES), PAD, dtype=np.uint16)
     for i, row in enumerate(rows):
         us[i, :len(row[0])] = row[0]
     act, bucket, flip = activations(net, us)
-    w, b = net["l2"][0] / QB, net["l2_bias"][0] / (QA * QB)
-    value = ((act * w[bucket]).sum(axis=1) + b[bucket]) * SCALE
+    qa = QA_SMALL if net["small"] else QA
+    w, b = net["l2"][0] / QB, net["l2_bias"][0] / (qa * QB)
+    value = ((act * w[bucket]).sum(axis=1) + b[bucket]) * net["scale"]
 
     # Labels are at 1000 per pawn, a rescaled network is not
     score = np.array([r[1] for r in rows]) * args.label_scale
@@ -571,7 +582,7 @@ def outputs(args):
         prediction = (act[val_rows] * head_w[bucket[val_rows]]).sum(axis=1) + head_b[bucket[val_rows]]
         print(f"{name:12s} {y.mean():8.0f} {explained(rules[val_rows] @ rw + rb, y[val_rows]):8.3f} "
               f"{explained(prediction, y[val_rows]):8.3f}")
-        layer, bias = quantize_layer(head_w / SCALE, head_b / SCALE, QB)
+        layer, bias = quantize_layer(head_w / net["scale"], head_b / net["scale"], qa)
         heads.append(layer)
         biases.append(bias)
     net["l2"], net["l2_bias"] = np.stack(heads), np.stack(biases)
@@ -628,22 +639,26 @@ def train_policy(args, rows, act, flip, train_rows, val_rows):
             opts["b"].step(params["b"], grad.sum(axis=0))
         if epoch % 5 == 0 or epoch == args.epochs:
             report(epoch)
-    return quantize_layer(params["w"][:POLICY], params["b"][:POLICY], QB)
+    return quantize_layer(params["w"][:POLICY], params["b"][:POLICY],
+                          QA_SMALL if args.small_net else QA)
 
 
-def quantize_layer(w, b, scale):
-    return (np.clip(np.round(w * scale), -32768, 32767).astype(np.int32),
-            np.round(np.asarray(b, dtype=np.float64) * QA * QB).astype(np.int64))
+def quantize_layer(w, b, qa):
+    limit = 127 if qa == QA_SMALL else 32767
+    return (np.clip(np.round(w * QB), -limit, limit).astype(np.int32),
+            np.round(np.asarray(b, dtype=np.float64) * qa * QB).astype(np.int64))
 
 
-def make_net(w1, b1, w2, b2, mirror=False, screlu=False):
+def make_net(w1, b1, w2, b2, mirror=False, screlu=False, small=False):
     """An integer network from float weights: w1 (areas, INPUT, hidden),
     w2 (heads, buckets, 2 * hidden)."""
-    l2, l2_bias = quantize_layer(w2, b2, QB)
+    qa = QA_SMALL if small else QA
+    l2, l2_bias = quantize_layer(w2, b2, qa)
     return {
-        "hidden": w1.shape[2], "mirror": mirror, "screlu": screlu,
-        "l1": np.clip(np.round(w1 * QA), -32768, 32767).astype(np.int32),
-        "l1_bias": np.clip(np.round(b1 * QA), -32768, 32767).astype(np.int32),
+        "hidden": w1.shape[2], "mirror": mirror, "screlu": screlu, "small": small,
+        "scale": SCALE,
+        "l1": np.clip(np.round(w1 * qa), -32768, 32767).astype(np.int32),
+        "l1_bias": np.clip(np.round(b1 * qa), -32768, 32767).astype(np.int32),
         "l2": l2, "l2_bias": l2_bias, "policy": None, "policy_bias": None,
         "king_areas": np.array([int(c) for row in KING_AREAS[w1.shape[0]] for c in row], np.uint8),
     }
@@ -653,18 +668,20 @@ def write_net(net, path):
     """Writes a network, as version 1 if it uses none of the options."""
     areas, heads, buckets = net["l1"].shape[0], *net["l2"].shape[:2]
     flags = (FLAG_SCRELU * net["screlu"] | FLAG_MIRROR * net["mirror"]
+             | FLAG_SMALL * net["small"]
              | FLAG_POLICY * (net["policy"] is not None))
     with open(path, "wb") as f:
-        if flags or areas * heads * buckets > 1:
-            f.write(struct.pack("<8I", MAGIC, VERSION_2, INPUT, net["hidden"], flags, areas,
-                                buckets, heads))
+        if flags or areas * heads * buckets > 1 or net["scale"] != SCALE:
+            f.write(struct.pack("<9I", MAGIC, VERSION_2, INPUT, net["hidden"], flags, areas,
+                                buckets, heads, net["scale"]))
             f.write(net["king_areas"].tobytes())
         else:
             f.write(struct.pack("<4I", MAGIC, VERSION, INPUT, net["hidden"]))
         for key in ("l1", "l1_bias", "l2", "l2_bias", "policy", "policy_bias"):
             if net[key] is not None:
                 wide = key in ("l2_bias", "policy_bias")
-                f.write(net[key].astype("<i4" if wide else "<i2").tobytes())
+                narrow = net["small"] and key != "l1_bias"
+                f.write(net[key].astype("<i4" if wide else "i1" if narrow else "<i2").tobytes())
 
 
 def read_net(path):
@@ -674,18 +691,20 @@ def read_net(path):
     if head[0] != MAGIC or head[1] not in (VERSION, VERSION_2) or head[2] != INPUT:
         sys.exit(f"{path} is not a compatible network file")
     hidden, flags, areas, buckets, heads, pos = head[3], 0, 1, 1, 1, 16
-    king_areas = np.zeros(64, np.uint8)
+    king_areas, scale = np.zeros(64, np.uint8), SCALE
     if head[1] == VERSION_2:
-        flags, areas, buckets, heads = struct.unpack("<4I", blob[16:32])
-        king_areas = np.frombuffer(blob, np.uint8, 64, 32)
-        pos = 96
-    net = {"hidden": hidden, "mirror": bool(flags & FLAG_MIRROR),
-           "screlu": bool(flags & FLAG_SCRELU), "king_areas": king_areas,
+        flags, areas, buckets, heads, scale = struct.unpack("<5I", blob[16:36])
+        king_areas = np.frombuffer(blob, np.uint8, 64, 36)
+        pos = 100
+    net = {"hidden": hidden, "scale": scale, "mirror": bool(flags & FLAG_MIRROR),
+           "screlu": bool(flags & FLAG_SCRELU), "small": bool(flags & FLAG_SMALL),
+           "king_areas": king_areas,
            "policy": None, "policy_bias": None}
-    layout = [("l1", (areas, INPUT, hidden), 2), ("l1_bias", (hidden,), 2),
-              ("l2", (heads, buckets, 2 * hidden), 2), ("l2_bias", (heads, buckets), 4)]
+    size = 1 if net["small"] else 2
+    layout = [("l1", (areas, INPUT, hidden), size), ("l1_bias", (hidden,), 2),
+              ("l2", (heads, buckets, 2 * hidden), size), ("l2_bias", (heads, buckets), 4)]
     if flags & FLAG_POLICY:
-        layout += [("policy", (POLICY, 2 * hidden), 2), ("policy_bias", (POLICY,), 4)]
+        layout += [("policy", (POLICY, 2 * hidden), size), ("policy_bias", (POLICY,), 4)]
     expected = pos + sum(int(np.prod(shape)) * size for _, shape, size in layout)
     if len(blob) != expected:
         sys.exit(f"{path} has {len(blob)} bytes, expected {expected}")
@@ -697,13 +716,48 @@ def read_net(path):
 
 
 def rescale(args):
-    """Scales the last layer, for example to test the search margins with
-    the same network at another pawn value."""
+    """Changes the units of a network's output, without any rounding."""
     net = read_net(args.net)
-    # The chance and breadth outputs are not scores and stay as they are
-    for key in ("l2", "l2_bias"):
-        net[key] = net[key].copy()
-        net[key][:2] = np.round(net[key][:2] * args.factor)
+    if len(net["l2"]) > 1:
+        sys.exit("rescale before adding outputs, chances and counts have no pawn value")
+    net["scale"] = round(net["scale"] * args.factor)
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
+
+
+def shrink(args):
+    """Converts a network to 8 bit weights, about half the size."""
+    net = read_net(args.net)
+    if net["small"]:
+        sys.exit(f"{args.net} has 8 bit weights already")
+    ratio = QA_SMALL / QA
+    for key, factor in (("l1", ratio), ("l1_bias", ratio), ("l2", 1), ("l2_bias", ratio),
+                        ("policy", 1), ("policy_bias", ratio)):
+        if net[key] is None:
+            continue
+        value = np.round(net[key] * factor)
+        if not key.endswith("bias"):
+            over = np.abs(value) > 127
+            print(f"{key}: {over.mean():.4%} of the weights do not fit and are cut off")
+            value = np.clip(value, -127, 127)
+        net[key] = value.astype(np.int64)
+    net["small"] = True
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
+
+
+def widen(args):
+    """Repeats every neuron, the output stays the same. For speed tests."""
+    net = read_net(args.net)
+    half = net["hidden"]
+    net["l1"] = np.concatenate([net["l1"]] * 2, axis=2)
+    net["l1_bias"] = np.concatenate([net["l1_bias"]] * 2)
+    first = np.floor_divide(net["l2"], 2)
+    rest = net["l2"] - first
+    net["l2"] = np.concatenate([first[..., :half], rest[..., :half],
+                                first[..., half:], rest[..., half:]], axis=2)
+    net["policy"] = net["policy_bias"] = None
+    net["hidden"] = 2 * half
     write_net(net, args.out)
     print(f"exported network to {args.out}")
 
@@ -717,23 +771,28 @@ def evaluate(net, fen):
     """Every output for a FEN with the same integer math as the engine, and
     the policy scores by piece type and target square."""
     white, black, wtm = fen_features(fen)
+    qa = QA_SMALL if net["small"] else QA
     acts = []
     for features in ((white, black) if wtm else (black, white)):
         king = next(f for f in features if 320 <= f < 384) - 320
         flip = 7 if net["mirror"] and king & 7 > 3 else 0
         area = net["king_areas"][king ^ flip]
         acc = net["l1_bias"] + net["l1"][area][np.array(features) ^ flip].sum(axis=0)
-        acts.append(np.clip(acc, 0, QA))
+        acts.append(np.clip(acc, 0, qa))
         if not acts[1:]:
             own_flip = flip
     act = np.concatenate(acts)
 
     def output(weights, bias):
-        total = truncated(int(act * act @ weights), QA) if net["screlu"] else int(act @ weights)
+        if net["small"]:
+            total = (truncated(int((act * act >> 7) @ weights) * 128, qa) if net["screlu"]
+                     else int(act @ weights))
+        else:
+            total = truncated(int(act * act @ weights), qa) if net["screlu"] else int(act @ weights)
         return total + int(bias)
 
     bucket = buckets_of(len(white), net["l2"].shape[1])
-    heads = [truncated(output(w[bucket], b[bucket]) * SCALE, QA * QB)
+    heads = [truncated(output(w[bucket], b[bucket]) * net["scale"], qa * QB)
              for w, b in zip(net["l2"], net["l2_bias"])]
     policy = None
     if net["policy"] is not None:
@@ -759,8 +818,11 @@ def random_net(args):
                    rng.uniform(-0.5, 0.5, (args.heads, args.buckets)), args.mirror, args.screlu)
     if args.policy:
         net["policy"], net["policy_bias"] = quantize_layer(
-            rng.uniform(-0.5, 0.5, (POLICY, 2 * hidden)), rng.uniform(-0.5, 0.5, POLICY), QB)
+            rng.uniform(-0.5, 0.5, (POLICY, 2 * hidden)), rng.uniform(-0.5, 0.5, POLICY), QA)
     write_net(net, args.out)
+    if args.small:
+        args.net = args.out
+        shrink(args)
     print(f"exported network to {args.out}")
 
 
@@ -801,6 +863,8 @@ def add_layout(p):
     p.add_argument("--areas", type=int, default=1, choices=sorted(KING_AREAS),
                    help="first layer weights by king area, needs --mirror")
     p.add_argument("--screlu", action="store_true", help="square the clipped activations")
+    p.add_argument("--small", action="store_true",
+                   help="8 bit weights, about 30 percent faster in the engine")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
@@ -862,6 +926,12 @@ def main():
     p.add_argument("--factor", type=float, required=True)
     p.add_argument("--out", required=True)
     p.set_defaults(func=rescale)
+
+    for name, func in (("shrink", shrink), ("widen", widen)):
+        p = sub.add_parser(name)
+        p.add_argument("--net", required=True)
+        p.add_argument("--out", required=True)
+        p.set_defaults(func=func)
 
     p = sub.add_parser("check")
     p.add_argument("--net", required=True)
