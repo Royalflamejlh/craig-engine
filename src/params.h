@@ -38,15 +38,21 @@ static const u32 END_GAME_PIECES        = 16;   // Pieces left to count as late 
 #endif
 #define POLICY_MAX          16000 // Largest ordering score from the policy, stays under the killer bonus
 #ifndef UNCERTAINTY_AVERAGE
-#define UNCERTAINTY_AVERAGE 180   // Uncertainty at which the reverse futility margin is left alone
+#define UNCERTAINTY_AVERAGE 217   // Uncertainty at which the reverse futility margin is left alone
 #endif
 #ifndef UNCERTAINTY_WEIGHT
 #define UNCERTAINTY_WEIGHT  60    // Percent that the margin grows when the uncertainty is twice the average
 #endif
 #define RFP_MIN_PERCENT     50
 #define RFP_MAX_PERCENT     250
+#ifndef BREADTH_AVERAGE
+#define BREADTH_AVERAGE     660   // Moves close to the best one times 100, for normal late move reductions
+#endif
+#ifndef BREADTH_WEIGHT
+#define BREADTH_WEIGHT      50    // Percent sooner that moves are reduced when no other move is close
+#endif
 #ifndef UNSETTLED_AVERAGE
-#define UNSETTLED_AVERAGE   300   // Chance in thousandths that deeper search changes the answer, for normal time use
+#define UNSETTLED_AVERAGE   485   // Chance in thousandths that deeper search changes the answer, for normal time use
 #endif
 #ifndef UNSETTLED_WEIGHT
 #define UNSETTLED_WEIGHT    60    // Percent more time when that chance is certain instead of zero

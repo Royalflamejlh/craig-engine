@@ -76,10 +76,11 @@ hidden size is fixed when the engine is built.
 changing its score:
 - uncertainty, how far off the score may be: scales the reverse futility margin
 - unsettled, the chance that a deeper search finds another answer: scales the thinking time
-- breadth, how many moves are close to the best: not used by the search yet
-- a policy layer (`--policy`), which orders the moves from `POLICY_DEPTH` on
+- breadth, how many moves are close to the best: late moves are reduced sooner when it is low
+`policy` adds a policy layer in the same way, from ordinary datagen files. It orders the
+moves from `POLICY_DEPTH` on. Both need the network to be rescaled first.
 
-It prints how much of each the network can predict on held out positions, next to what
+`outputs` prints how much of each the network can predict on held out positions, next to what
 simple rules can. The search settings for these are in `src/params.h`.
 
 ### Training a larger network

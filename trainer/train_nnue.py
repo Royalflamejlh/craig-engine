@@ -16,7 +16,8 @@ between the last layer and the output, it says nothing about pawns.
 
 Commands:
   train       train a network from datagen files
-  outputs     add uncertainty, unsettled, breadth and policy outputs to a network
+  outputs     add uncertainty, unsettled and breadth outputs to a network
+  policy      add a policy layer for move ordering to a network
   random-net  write a tiny random network (pipeline testing only)
   rescale     multiply a network's output by a factor
   shrink      convert a network to 8 bit weights
@@ -635,18 +636,17 @@ def explained(prediction, y):
 
 
 def outputs(args):
-    """Adds uncertainty, unsettled, breadth and policy outputs to a finished
-    network. Its score stays exactly as it is, the outputs only read the
-    accumulator. Reports whether they predict held out positions better than
-    simple rules do."""
+    """Adds uncertainty, unsettled and breadth outputs to a finished network.
+    Its score stays exactly as it is, the outputs only read the accumulator.
+    Reports whether they predict held out positions better than simple rules
+    do."""
     net = read_net(args.net)
-    args.small_net = net["small"]
     rows, sizes = load_deep(find_data(args.data), args.jobs)
     train_rows, val_rows = split_validation(sizes, 0.1)
     us = np.full((len(rows), MAX_FEATURES), PAD, dtype=np.uint16)
     for i, row in enumerate(rows):
         us[i, :len(row[0])] = row[0]
-    act, bucket, flip = activations(net, us)
+    act, bucket, _ = activations(net, us)
     qa = QA_SMALL if net["small"] else QA
     w, b = net["l2"][0] / QB, net["l2_bias"][0] / (qa * QB)
     value = ((act * w[bucket]).sum(axis=1) + b[bucket]) * net["scale"]
@@ -698,61 +698,100 @@ def outputs(args):
         heads.append(layer)
         biases.append(bias)
     net["l2"], net["l2_bias"] = np.stack(heads), np.stack(biases)
-    if args.policy:
-        net["policy"], net["policy_bias"] = train_policy(args, rows, act, flip, train_rows, val_rows)
     write_net(net, args.out)
     print(f"exported network to {args.out}")
 
 
-def train_policy(args, rows, act, flip, train_rows, val_rows):
-    """One output per piece type and target square, trained to pick the best
-    move among the legal ones."""
-    width = max(len(r[6]) for r in rows)
-    legal = np.full((len(rows), width), POLICY, dtype=np.int64)
-    best = np.zeros(len(rows), dtype=np.int64)
-    for i, r in enumerate(rows):
-        indices = np.array(r[6])
-        if flip[i]:
-            indices = indices ^ 7
-        legal[i, :len(indices)] = indices
-        best[i] = r[6].index(r[2])
-    params = {"w": np.zeros((POLICY + 1, act.shape[1]), dtype=np.float32),
-              "b": np.zeros(POLICY + 1, dtype=np.float32)}
-    opts = {k: Adam(v.shape, args.lr) for k, v in params.items()}
+POLICY_WIDTH = 96  # positions with more legal moves are left out
 
-    def logits(sel):
-        full = act[sel] @ params["w"].T + params["b"]
-        out = np.take_along_axis(full, legal[sel], axis=1)
-        out[legal[sel] == POLICY] = -1e9
-        return out
 
-    def report(epoch):
-        order = np.argsort(-logits(val_rows), axis=1)
-        place = (order == best[val_rows][:, None]).argmax(axis=1)
-        print(f"policy epoch {epoch:2d}: best move first {np.mean(place == 0):.3f}, "
-              f"in the first three {np.mean(place < 3):.3f}", flush=True)
+def parse_policy(job):
+    """Positions with their legal moves and the best one, every step-th line."""
+    import chess
+    path, step = job
+    us, legal, best = array("H"), array("H"), array("H")
+    with open(path) as f:
+        for number, line in enumerate(f):
+            fields = line.rstrip("\n").split(";")
+            if number % step or len(fields) < 5:
+                continue
+            white, black, wtm = fen_features(fields[0])
+            row = white if wtm else black
+            turn = 0 if wtm else 56
+            piece_at = {f % 64: f // 64 * 64 for f in row}
+            indices = []
+            for move in chess.Board(fields[0]).legal_moves:
+                if move.uci() == fields[4]:
+                    best_index = len(indices)
+                indices.append(piece_at[move.from_square ^ turn] + (move.to_square ^ turn))
+            if len(indices) > POLICY_WIDTH:
+                continue
+            us.extend(row + [PAD] * (MAX_FEATURES - len(row)))
+            legal.extend(indices + [POLICY] * (POLICY_WIDTH - len(indices)))
+            best.append(best_index)
+    return (np.frombuffer(us, np.uint16).reshape(-1, MAX_FEATURES),
+            np.frombuffer(legal, np.uint16).reshape(-1, POLICY_WIDTH), np.frombuffer(best, np.uint16))
 
-    rng = np.random.default_rng(1)
+
+def policy(args):
+    """Adds a policy layer to a finished network, trained to pick the best move
+    of ordinary datagen files among the legal ones. Needs PyTorch and
+    python-chess."""
+    import torch
+    paths = find_data(args.data)
+    lines = sum(os.path.getsize(p) for p in paths) // 75
+    step = max(1, lines // args.positions)
+    with multiprocessing.Pool(args.jobs) as pool:
+        parts = pool.map(parse_policy, [(p, step) for p in paths], chunksize=1)
+    us, legal, best = (np.concatenate([part[i] for part in parts]) for i in range(3))
+    train_rows, val_rows = split_validation([len(part[0]) for part in parts], 0.02)
+    net = read_net(args.net)
+    print(f"{len(train_rows)} training and {len(val_rows)} validation positions", flush=True)
+
+    dev = torch.device("mps" if torch.backends.mps.is_available() else "cuda" if
+                       torch.cuda.is_available() else "cpu")
+    put = lambda a, kind: torch.from_numpy(np.asarray(a).astype(kind)).to(dev)
+    legal_t, best_t = put(legal, np.int16), put(best, np.int64)
+    w = torch.zeros((POLICY + 1, 2 * net["hidden"]), device=dev, requires_grad=True)
+    b = torch.zeros(POLICY + 1, device=dev, requires_grad=True)
+    opt = torch.optim.Adam([w, b], lr=args.lr)
+    # The accumulator never changes, so it is only worked out once
+    act, _, flip = activations(net, us)
+    act_t, flip_t = put(act * 255, np.uint8), put(flip, np.int64)
+    del act
+
+    def logits(rows):
+        moves = legal_t[rows].to(torch.int64)
+        real = moves != POLICY
+        moves = torch.where(real, moves ^ (7 * flip_t[rows])[:, None], moves)
+        z = (act_t[rows].to(torch.float32) / 255) @ w.T + b
+        return z.gather(1, moves).masked_fill(~real, -1e9)
+
+    steps = len(train_rows) // args.batch * args.epochs
+    schedule = torch.optim.lr_scheduler.OneCycleLR(opt, args.lr, total_steps=steps)
     for epoch in range(1, args.epochs + 1):
-        if epoch == int(args.epochs * 0.7):
-            for opt in opts.values():
-                opt.lr *= 0.2
-        order = rng.permutation(train_rows)
-        for start in range(0, len(order) - 1023, 1024):
-            sel = order[start:start + 1024]
-            z = logits(sel)
-            p = np.exp(z - z.max(axis=1, keepdims=True))
-            p /= p.sum(axis=1, keepdims=True)
-            p[np.arange(len(sel)), best[sel]] -= 1
-            p[legal[sel] == POLICY] = 0
-            grad = np.zeros((len(sel), POLICY + 1), dtype=np.float32)
-            np.add.at(grad, (np.arange(len(sel))[:, None], legal[sel]), p / len(sel))
-            opts["w"].step(params["w"], grad.T @ act[sel])
-            opts["b"].step(params["b"], grad.sum(axis=0))
-        if epoch % 5 == 0 or epoch == args.epochs:
-            report(epoch)
-    return quantize_layer(params["w"][:POLICY], params["b"][:POLICY],
-                          QA_SMALL if args.small_net else QA)
+        order = torch.from_numpy(np.random.default_rng(epoch).permutation(train_rows)).to(dev)
+        for start in range(0, len(order) - args.batch + 1, args.batch):
+            rows = order[start:start + args.batch]
+            loss = torch.nn.functional.cross_entropy(logits(rows), best_t[rows])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            schedule.step()
+            with torch.no_grad():
+                w.clamp_(-WEIGHT_CLIP, WEIGHT_CLIP)
+        with torch.no_grad():
+            top = [torch.stack([(logits(put(part, np.int64)).topk(3).indices ==
+                                 best_t[put(part, np.int64)][:, None])[:, :k].any(dim=1).float().mean()
+                                for k in (1, 3)]) for part in np.array_split(val_rows, 50)]
+            first, three = torch.stack(top).mean(dim=0).tolist()
+        print(f"epoch {epoch:2d}: loss {loss.item():.3f}, best move first {first:.3f}, "
+              f"in the first three {three:.3f}", flush=True)
+    net["policy"], net["policy_bias"] = quantize_layer(
+        w.detach().cpu().numpy()[:POLICY], b.detach().cpu().numpy()[:POLICY],
+        QA_SMALL if net["small"] else QA)
+    write_net(net, args.out)
+    print(f"exported network to {args.out}")
 
 
 def quantize_layer(w, b, qa):
@@ -1021,10 +1060,18 @@ def main():
                    help="score difference that counts as another answer, in the network's units")
     p.add_argument("--cap", type=float, default=2000, help="largest uncertainty")
     p.add_argument("--ridge", type=float, default=30.0)
-    p.add_argument("--policy", action="store_true", help="add a policy layer as well")
-    p.add_argument("--epochs", type=int, default=30, help="for the policy layer")
-    p.add_argument("--lr", type=float, default=2e-3)
     p.set_defaults(func=outputs)
+
+    p = sub.add_parser("policy")
+    p.add_argument("--net", required=True, help="finished network, its other outputs are kept")
+    p.add_argument("--data", nargs="+", required=True, help="ordinary datagen files")
+    p.add_argument("--out", required=True)
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--positions", type=int, default=2000000)
+    p.add_argument("--epochs", type=int, default=8)
+    p.add_argument("--batch", type=int, default=4096)
+    p.add_argument("--lr", type=float, default=5e-3)
+    p.set_defaults(func=policy)
 
     p = sub.add_parser("random-net")
     p.add_argument("--out", required=True)

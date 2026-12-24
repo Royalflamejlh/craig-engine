@@ -541,6 +541,16 @@ static inline i32 pruneNullMoves(ThreadData *td, i32 beta, i32 depth, i32 ply){
    return score;
 }
 
+/*
+ * How early late move reductions start, in percent. A network that expects
+ * only a few moves to be close to the best one has the others reduced sooner
+ */
+static inline u32 lmr_percent(Position *pos, i8 depth, b32 reducible){
+   if(BREADTH_WEIGHT == 0 || !reducible || depth < (i8)LMR_DEPTH || !nnue_has_head(NNUE_BREADTH)) return 100;
+   i32 percent = 100 + (BREADTH_AVERAGE - nnue_head(pos, NNUE_BREADTH)) * BREADTH_WEIGHT / BREADTH_AVERAGE;
+   return (u32)MAX(50, MIN(200, percent));
+}
+
 // Late move reduction
 static inline u8 getLMRDepth(u8 curDepth, u8 moveIdx, u8 moveCount, Move move, i32 allowLMR){
    if(curDepth < LMR_DEPTH) return curDepth - 1;
@@ -1032,6 +1042,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
    u32 evalIdx = policy_sort(td, depth, moveList, moveVals, size, ttMove, ply);
    Move quiets[MAX_SEARCHED_QUIETS]; // Quiet moves searched without a cutoff
    u32 quiet_cnt = 0;
+   const u32 lmr_scale = lmr_percent(pos, depth, prunable);
    for (u32 i = 0; i < size; i++)  {
       #ifdef DEBUG
       assert(prev_pos.hash == pos->hash);
@@ -1063,7 +1074,7 @@ i32 zw_search( ThreadData* td, i32 beta, i8 depth, u8 ply, u8 isNull) {
          }
       }
       
-      char search_depth = getLMRDepth(depth, i, size, moveList[i], prunable_move);
+      char search_depth = getLMRDepth(depth, MIN(i * lmr_scale / 100, 255), size, moveList[i], prunable_move);
       #ifdef DEBUG
       debug[ZWS][NODE_LMR_REDUCTIONS] += MAX(((depth - 1) - search_depth), 0);
       //printf("zws further search score %d\n", score);
