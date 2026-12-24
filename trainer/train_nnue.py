@@ -335,6 +335,107 @@ class Model:
                         self.mirror, self.screlu, self.small)
 
 
+class GpuModel:
+    """The same training step as Model, on the GPU through PyTorch. The weights
+    live in model.p as well after sync(), for validation and export."""
+
+    def __init__(self, model, opts, inputs, target, sigmoid_squash):
+        import torch
+        self.torch, self.model, self.opts, self.squash = torch, model, opts, sigmoid_squash
+        name = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else None
+        if name is None:
+            sys.exit("--gpu found no GPU that PyTorch can use")
+        self.dev = torch.device(name)
+        put = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(self.dev)
+        self.us = put(inputs.us.astype(np.int16))
+        self.target = put(target.astype(np.float32))
+        self.flip, self.mirror = put(FLIP.astype(np.int64)), put(MIRROR.astype(np.int64))
+        self.areas = put(inputs.areas.astype(np.int64))
+        self.load()
+
+    def load(self):
+        put = lambda a: self.torch.from_numpy(np.array(a, dtype=np.float32)).to(self.dev)
+        self.p = {k: put(v) for k, v in self.model.p.items()}
+        self.m = {k: put(o.m) for k, o in self.opts.items()}
+        self.v = {k: put(o.v) for k, o in self.opts.items()}
+
+    def sync(self):
+        for k, opt in self.opts.items():
+            self.model.p[k] = self.p[k].cpu().numpy()
+            opt.m, opt.v = self.m[k].cpu().numpy(), self.v[k].cpu().numpy()
+
+    def perspective(self, features):
+        """Dense inputs and the king area, see Inputs.dense."""
+        torch, model = self.torch, self.model
+        is_king = (features >= 320) & (features < 384)
+        king = (features * is_king).sum(dim=1) - 320
+        if model.mirror:
+            flip = (king & 7) > 3
+            features = torch.where(flip[:, None], self.mirror[features], features)
+            king = torch.where(flip, king ^ 7, king)
+        x = torch.zeros((len(features), INPUT + 1), device=self.dev)
+        x.scatter_(1, features, 1.0)
+        return x[:, :INPUT], self.areas[king]
+
+    def accumulate(self, x, area, grads=None, dpre=None):
+        """Forward without dpre, otherwise adds to the first layer gradients."""
+        torch, p = self.torch, self.p
+        if dpre is None:
+            pre = x @ p["w1"] + p["b1"]
+        else:
+            grads["w1"] += x.T @ dpre
+            grads["b1"] += dpre.sum(dim=0)
+        if self.model.areas > 1:
+            for a in range(self.model.areas):
+                sel = (area == a).to(torch.float32)[:, None]
+                if dpre is None:
+                    pre = pre + sel * (x @ p["area"][a])
+                else:
+                    grads["area"][a] += x.T @ (sel * dpre)
+        return pre if dpre is None else None
+
+    def step(self, rows):
+        torch, model, p = self.torch, self.model, self.p
+        rows = torch.from_numpy(rows).to(self.dev)
+        us = self.us[rows].to(torch.int64)
+        t = self.target[rows]
+        bucket = ((us != PAD).sum(dim=1) - 1) * model.buckets // 32
+        x1, a1 = self.perspective(us)
+        x2, a2 = self.perspective(self.flip[us])
+        clipped = torch.cat([self.accumulate(x1, a1), self.accumulate(x2, a2)], dim=1).clamp(0, 1)
+        act = clipped * clipped if model.screlu else clipped
+        out = (act * p["w2"][bucket]).sum(dim=1) + p["b2"][bucket]
+        if self.squash:
+            chance = torch.sigmoid(out * self.squash)
+            loss = ((chance - t) ** 2).mean()
+            dout = (2.0 / len(t)) * (chance - t) * chance * (1 - chance) * self.squash
+        else:
+            loss = ((out - t) ** 2).mean()
+            dout = (2.0 / len(t)) * (out - t)
+        d = torch.zeros((len(t), model.buckets), device=self.dev)
+        d.scatter_(1, bucket[:, None], dout[:, None])
+        grads = {k: torch.zeros_like(v) for k, v in p.items() if k in ("w1", "b1", "area")}
+        grads["w2"], grads["b2"] = d.T @ act, d.sum(dim=0)
+        dpre = (d @ p["w2"]) * ((clipped > 0) & (clipped < 1))
+        if model.screlu:
+            dpre = dpre * 2 * clipped
+        self.accumulate(x1, a1, grads, dpre[:, :model.hidden])
+        self.accumulate(x2, a2, grads, dpre[:, model.hidden:])
+        for k, g in grads.items():
+            opt = self.opts[k]
+            opt.t += 1
+            self.m[k].mul_(0.9).add_(g, alpha=0.1)
+            self.v[k].mul_(0.999).addcmul_(g, g, value=0.001)
+            size = opt.lr * np.sqrt(1 - 0.999 ** opt.t) / (1 - 0.9 ** opt.t)
+            p[k].addcdiv_(self.m[k], self.v[k].sqrt().add_(1e-8), value=-float(size))
+        limit = 1.0 if model.small else WEIGHT_CLIP
+        p["w1"].clamp_(-limit, limit)
+        p["w2"].clamp_(-WEIGHT_CLIP, WEIGHT_CLIP)
+        if model.areas > 1:
+            p["area"].copy_(torch.minimum(torch.maximum(p["area"], -limit - p["w1"]), limit - p["w1"]))
+        return loss
+
+
 def find_data(patterns):
     paths = []
     for pattern in patterns:
@@ -403,6 +504,10 @@ def train(args):
         first_epoch = int(state["epoch"]) + 1
         print(f"resuming at epoch {first_epoch} from {checkpoint}")
 
+    gpu = None
+    if args.gpu:
+        gpu = GpuModel(model, opts, inputs, target, float(squash) if args.loss == "sigmoid" else 0)
+
     for epoch in range(first_epoch, args.epochs + 1):
         if epoch in decay_at:
             for opt in opts.values():
@@ -413,6 +518,9 @@ def train(args):
         losses = []
         for start in range(0, n - batch + 1, batch):
             rows = order[start:start + batch]
+            if gpu:
+                losses.append(gpu.step(rows))
+                continue
             x, t = inputs.batch(rows), target[rows]
             out, state = model.forward(x)
             if args.loss == "sigmoid":
@@ -425,6 +533,10 @@ def train(args):
             for k, grad in model.backward(x, state, dout.astype(np.float32)).items():
                 opts[k].step(model.p[k], grad)
             model.clip()
+
+        if gpu:
+            losses = gpu.torch.stack(losses).cpu().numpy()
+            gpu.sync()
 
         # validation over the held out slice
         out = np.concatenate([model.forward(inputs.batch(val_rows[i:i + batch]))[0]
@@ -876,6 +988,7 @@ def main():
     p.add_argument("--out", default="craig.nnue")
     p.add_argument("--cache", default=None, help="npz cache for the parsed dataset, rebuilt when the data files change")
     p.add_argument("--jobs", type=int, default=4, help="processes that parse data files")
+    p.add_argument("--gpu", action="store_true", help="train on the GPU, needs PyTorch")
     p.add_argument("--positions", type=int, default=0,
                    help="train on this many positions only, spread over the data")
     add_layout(p)
