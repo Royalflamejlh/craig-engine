@@ -33,9 +33,14 @@ that `trainer/material_table.py` approves of. The limits on scores are in pawns 
 labelling evaluation (`src/datagen.c`). Too tight limits drop every position with a piece
 more, and the network never learns what a piece is worth.
 
-Lines are `fen;score;result`, both for the side to move, with the result as 1, 0 or -1. It
-is missing when a game was cut off. The trainer also reads older `fen;score` files and does
-not use the result yet.
+Lines are `fen;score;result;kind;best`, for the side to move. The result is 1, 0 or -1 and
+empty when a game was cut off. Kind `q` means that the best move is quiet: only those
+positions train the score and count towards the number asked for. Kind `n` is a capture or
+a promotion. The trainer also reads files with fewer fields.
+
+A deep run (`datagen N DEPTH SEED FILE net deep`) is for the extra outputs below. It adds the
+best move and score at every depth, and a score for every legal move. It starts each
+position with an empty hash table, or the low depths would only repeat deeper searches.
 
 A network outputs the units of its labels. Keep that at 1000 per pawn, the scale of the
 classical evaluation, the exchange values and the margins in `src/params.h`:
@@ -54,6 +59,28 @@ be near 1000, 3500, 3600, 5000 and 10000, or the same ratios for a rescaled netw
 ```
 python3 trainer/material_table.py src/craig.engine --net data/new.nnue
 ```
+
+### Network options
+The network file says which of these it uses, so one engine plays all of them. Only the
+hidden size is fixed when the engine is built.
+
+| `train` option | What it does |
+|---|---|
+| `--buckets 8` | Own output weights by the number of pieces left |
+| `--mirror` | Flips the board sideways to keep the own king on files a to d |
+| `--areas 4` | Own first layer weights by king area, needs `--mirror` |
+| `--screlu` | Squares the clipped activations |
+| `--small` | 8 bit weights: about 30% more nodes per second |
+
+`outputs` adds more outputs to a finished network from deep datagen files, without
+changing its score:
+- uncertainty, how far off the score may be: scales the reverse futility margin
+- unsettled, the chance that a deeper search finds another answer: scales the thinking time
+- breadth, how many moves are close to the best: not used by the search yet
+- a policy layer (`--policy`), which orders the moves from `POLICY_DEPTH` on
+
+It prints how much of each the network can predict on held out positions, next to what
+simple rules can. The search settings for these are in `src/params.h`.
 
 ### Training a larger network
 Recommended: 512 hidden, on 20M positions at depth 5 to start with, growing towards 50M
@@ -121,7 +148,7 @@ training batches). Treat these as rough extrapolations:
 - Memory: 68 bytes per position for the dataset, 1.4 GB for 20M, plus working copies.
 
 Limits to know about:
-- Shards hold the game result, but the trainer does not mix it into the target yet.
+- Game results only count with `--loss sigmoid --result-share`.
 - Duplicate positions are not removed.
 - The last 1% of each shard is held out for validation, so games are not split between
   training and validation (except one per shard at the boundary).
