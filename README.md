@@ -82,76 +82,50 @@ moves from `POLICY_DEPTH` on. Both need the network to be rescaled first.
 `outputs` prints how much of each the network can predict on held out positions, next to what
 simple rules can. The search settings for these are in `src/params.h`.
 
-### Training a larger network
-Recommended: 512 hidden, on 20M positions at depth 5 to start with, growing towards 50M
-if validation loss is still improving. These are judgement calls, not tested results:
-- 512 doubles the network to about 395,000 weights, and 20M positions gives about 50 per
-  weight. A larger network also makes every node slower, so 1024 is a poor next step
-  until 512 has won a match.
-- Train a 256 network on the same data as well (step 3). Otherwise a gain could come from
-  the data alone.
-
-Run everything from the repository root. `data/` is ignored by git.
+### Training a new network
+How the embedded network was made, from the repository root. `data/` is ignored by git.
 ```
 # 1. Keep the current engine, as the data generator and as the match opponent.
 mkdir -p data
 (cd src && make l_release)
-cp src/craig.engine data/craig-256.engine
+cp src/craig.engine data/old.engine
 
-# 2. Generate 20 shards of 1M positions, 6 at a time. Each process uses a 256 MB hash
-#    table. Every shard needs its own seed. Rerunning a seed overwrites its shard, so
-#    add data later with new seeds (1021 1050, ...). An interrupted shard is usable.
-#    Each process must print "datagen labels: classical evaluation, 1000 per pawn".
-(cd data && seq 1001 1020 | xargs -P 6 -I{} nice -n 19 \
-    ./craig-256.engine datagen 1000000 5 {} shard_{}.txt)
-# Optional: count positions that occur more than once (expect a small share)
-cut -d' ' -f1-4 data/shard_*.txt | sort | uniq -d | wc -l
+# 2. Generate 36 shards of 500k positions with labels from its network, 8 at a time.
+#    Each process uses a 256 MB hash table. Every shard needs its own seed. Rerunning a
+#    seed overwrites its shard. There must be no craig.nnue in data/.
+(cd data && seq 1001 1036 | xargs -P 8 -I{} nice -n 19 \
+    ./old.engine datagen 500000 5 {} shard_{}.txt net)
 
-# 3. Set NNUE_HIDDEN to 512 in src/types.h, then train. After an interruption, repeat
-#    the same command with --resume; it continues from the last finished epoch.
-nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
-    --cache data/cache.npz --epochs 20 --out data/net512.nnue
-#    The 256 control (its size warning is expected)
-nice -n 19 python3 trainer/train_nnue.py train --data 'data/shard_*.txt' \
-    --cache data/cache.npz --epochs 20 --hidden 256 --out data/net256.nnue
+# 3. Train. --gpu needs PyTorch, without it the same command runs on the CPU. After an
+#    interruption, repeat it with --resume.
+python3 trainer/train_nnue.py train --data 'data/shard_*.txt' --cache data/cache.npz \
+    --gpu --label-scale 2.5 --mirror --buckets 8 --small --epochs 24 --out data/full.nnue
+python3 trainer/train_nnue.py rescale --net data/full.nnue --factor 0.4 --out data/new.nnue
 
-#    Material check of the control; step 5 checks the 512 network
-python3 trainer/material_table.py data/craig-256.engine --net data/net256.nnue
-
-# 4. Embed and rebuild
-python3 trainer/train_nnue.py embed --net data/net512.nnue --out src/nnue/nnue_net.c
+# 4. Embed and rebuild. For another --hidden, change NNUE_HIDDEN in src/types.h first
+python3 trainer/train_nnue.py embed --net data/new.nnue --out src/nnue/nnue_net.c
 (cd src && make l_release)
-cp src/craig.engine data/craig-512.engine
+cp src/craig.engine data/new.engine
 
-# 5. Check: both commands must print the same number, for several FENs
+# 5. Check the piece values, then that both commands print the same number
+python3 trainer/material_table.py data/new.engine
 FEN="r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-python3 trainer/train_nnue.py check --net data/net512.nnue --fen "$FEN"
-(echo "position fen $FEN"; echo eval; sleep 1; echo quit) | data/craig-512.engine | grep "string eval"
+python3 trainer/train_nnue.py check --net data/new.nnue --fen "$FEN"
+(echo "position fen $FEN"; echo eval; sleep 1; echo quit) | data/new.engine | grep "string eval"
 
-python3 trainer/material_table.py data/craig-512.engine
-
-# 6. Match test: an SPRT on the performance cores. There must be no craig.nnue in the
-#    repository root, both engines would try to load it.
-python3 test.py data/craig-512.engine data/craig-256.engine
+# 6. Match test, there must be no craig.nnue in the repository root
+python3 test.py match data/new.engine data/old.engine --games 400 --tc 4+0.04
 ```
-To match test the 256 control, set `NNUE_HIDDEN` back to 256, then repeat steps 4 to 6
-with `net256.nnue` and a different engine name. Commit `src/types.h` and
-`src/nnue/nnue_net.c` together, and only if the new network wins.
-
-Cost, from tiny samples on an M2 that was busy with other work (5000 positions, three
-training batches). Treat these as rough extrapolations:
-- Datagen: about 85 positions per CPU-second at depth 5 with classical labels, measured
-  on the efficiency cores. 20M positions are therefore about 65 CPU-hours, divided by the
-  number of processes. The performance cores are faster.
-- Training at 512: about 15,000 positions per CPU-second, so 20 epochs of 20M is about
-  7 CPU-hours. 256 takes roughly half of that.
-- Memory: 68 bytes per position for the dataset, 1.4 GB for 20M, plus working copies.
+On an M2, 18M positions take about 4 hours. Training takes about 15 minutes on its GPU with
+256 neurons, several times longer on the CPU. The dataset needs 72 bytes of memory per
+position, plus working copies.
 
 Limits to know about:
-- Game results only count with `--loss sigmoid --result-share`.
 - Duplicate positions are not removed.
 - The last 1% of each shard is held out for validation, so games are not split between
   training and validation (except one per shard at the boundary).
+- 512 neurons lost to 256 with 15M positions. See `docs/nnue-ideas.md` for what else was
+  tried.
 
 ## Testing
 `test.py` needs Python 3.8+ with `python-chess`. The first match downloads the opening
