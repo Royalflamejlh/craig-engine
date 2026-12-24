@@ -6,7 +6,7 @@ This is a chess engine program that I have been working on for a while in a comp
 - Move generation
 - Move pruning and Sorting
 - Evaluation function
-- NNUE evaluation ((768→256)x2 network with an incrementally updated accumulator)
+- NNUE evaluation ((768→256)x2 network with 8 bit weights, mirroring, 8 output buckets and an incrementally updated accumulator)
 - Alpha-Beta Pruning
 - Position Hashing
 - Transposition
@@ -48,10 +48,9 @@ classical evaluation, the exchange values and the margins in `src/params.h`:
   divided by the pawn value that datagen prints.
 - `rescale --net a.nnue --factor 0.5 --out b.nnue` changes the scale of a finished network,
   to correct it or to try the search margins with another pawn value.
-- The embedded network is the exception: it was trained at 1000 per pawn and rescaled by
-  0.4, because the pruning margins were tuned for that scale. Of 400 games each against the
-  previous network, it scored +326 Elo rescaled and +260 as trained. To compare a new
-  network with it, rescale the new one by 0.4 as well, or retune the margins.
+- The embedded network is the exception: it is rescaled to about 400 per pawn, because the
+  pruning margins were tuned for that scale. Datagen labels from it need `--label-scale
+  2.5`. Rescale a new network by 0.4 before comparing it, or retune the margins.
 - `NNUE_SCALE` (400) is a fixed point factor and has nothing to do with pawns.
 
 Check every new network before a match. The table shows what each piece is worth and should
